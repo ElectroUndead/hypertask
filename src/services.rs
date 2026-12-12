@@ -15,6 +15,7 @@ use gpui_kit::component::{Disableable as _, Icon, IconName, Sizable as _, Window
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::keys::{self, Back, Layers, Step};
 use crate::look::Look;
 use crate::look::palette::Palette;
 use crate::text;
@@ -23,6 +24,10 @@ use crate::win::services::{Action, GroupCache, Service, ServiceError, State};
 crate::actions!(services, [StartService, StopService, RestartService, OpenServices, SearchService]);
 
 pub const CONTEXT: &str = "Services";
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("escape", Back, Some(CONTEXT))]);
+}
 const REFRESH: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -342,6 +347,42 @@ impl ServicesView {
         self.run(Action::Restart, window, cx);
     }
 
+    /// The keyboard goes to the table, so the arrows and Esc act on it.
+    pub fn focus_table(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.table.focus_handle(cx);
+        window.focus(&handle, cx);
+    }
+
+    /// Ctrl+F and "/": the search box takes the keyboard.
+    pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |s, cx| s.focus(window, cx));
+    }
+
+    /// Escape: one layer off, the innermost first (the search text, the search box's hold on the keyboard, the
+    /// selection).
+    fn back(&mut self, _: &Back, window: &mut Window, cx: &mut Context<Self>) {
+        let search = self.search.read(cx);
+        let layers = Layers {
+            search_text: !search.value().is_empty(),
+            search_focused: search.focus_handle(cx).is_focused(window),
+            selection: self.table.read(cx).delegate().selected.is_some(),
+            panel_open: false,
+        };
+        match keys::escape_step(layers) {
+            Step::ClearSearch => {
+                self.search.update(cx, |s, cx| s.set_value("", window, cx));
+                // setting the text from the code sends no change event, so the table is told here
+                self.update_table(cx, |d| d.filter.clear());
+            }
+            Step::LeaveSearch => self.focus_table(window, cx),
+            Step::ClearSelection => self.table.update(cx, |t, cx| {
+                t.delegate_mut().selected = None;
+                t.clear_selection(cx);
+            }),
+            Step::ClosePanel | Step::Nothing => {}
+        }
+    }
+
     fn open_services(&mut self, _: &OpenServices, _: &mut Window, _: &mut Context<Self>) {
         drop(crate::blocking::run("hypertask-services-msc", crate::win::shell::open_services_console));
     }
@@ -367,6 +408,7 @@ impl Render for ServicesView {
             .on_action(cx.listener(Self::restart))
             .on_action(cx.listener(Self::open_services))
             .on_action(cx.listener(Self::search_online))
+            .on_action(cx.listener(Self::back))
             .child(
                 h_flex()
                     .gap_2()

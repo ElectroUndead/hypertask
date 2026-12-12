@@ -17,6 +17,7 @@ use gpui_kit::*;
 use super::model::{RowKey, ViewMode, row_targets, tree_targets};
 use super::table::{ProcTable, sync_selection};
 use crate::icons::IconCache;
+use crate::keys::{self, Back, Layers, Step};
 use crate::look::Look;
 use crate::snapshot::{ProcKey, Snapshot};
 use crate::text;
@@ -25,9 +26,15 @@ use crate::win::process::{KillReport, set_efficiency_all, terminate_all};
 crate::actions!(hypertask, [EndTask, EndTree, OpenLocation, Efficiency, SearchOnline, Properties]);
 
 const CONTEXT: &str = "Processes";
+/// Delete ends the selected process, but never while a text field has the keyboard: there it deletes a letter. (A
+/// field's own Delete binding is deeper and would take the key first; this makes sure of it.)
+pub const DELETE_CONTEXT: &str = "Processes && !Input";
 
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("delete", EndTask, Some(CONTEXT))]);
+    cx.bind_keys([
+        KeyBinding::new("delete", EndTask, Some(DELETE_CONTEXT)),
+        KeyBinding::new("escape", Back, Some(CONTEXT)),
+    ]);
 }
 
 pub struct ProcessesView {
@@ -105,6 +112,42 @@ impl ProcessesView {
             elevated,
             look: None,
             _subs: subs,
+        }
+    }
+
+    /// The keyboard goes to the table, so the arrows, Delete and Esc act on it.
+    pub fn focus_table(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.table.focus_handle(cx);
+        window.focus(&handle, cx);
+    }
+
+    /// Ctrl+F and "/": the search box takes the keyboard.
+    pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |s, cx| s.focus(window, cx));
+    }
+
+    /// Escape: one layer off, the innermost first (the search text, the search box's hold on the keyboard, the
+    /// selection).
+    fn back(&mut self, _: &Back, window: &mut Window, cx: &mut Context<Self>) {
+        let search = self.search.read(cx);
+        let layers = Layers {
+            search_text: !search.value().is_empty(),
+            search_focused: search.focus_handle(cx).is_focused(window),
+            selection: self.table.read(cx).delegate().selected.is_some(),
+            panel_open: false,
+        };
+        match keys::escape_step(layers) {
+            Step::ClearSearch => {
+                self.search.update(cx, |s, cx| s.set_value("", window, cx));
+                // setting the text from the code sends no change event, so the table is told here
+                self.update_table(cx, |d| d.view.filter.clear());
+            }
+            Step::LeaveSearch => self.focus_table(window, cx),
+            Step::ClearSelection => self.table.update(cx, |t, cx| {
+                t.delegate_mut().selected = None;
+                t.clear_selection(cx);
+            }),
+            Step::ClosePanel | Step::Nothing => {}
         }
     }
 
@@ -344,6 +387,7 @@ impl Render for ProcessesView {
             .on_action(cx.listener(Self::efficiency))
             .on_action(cx.listener(Self::search_online))
             .on_action(cx.listener(Self::properties))
+            .on_action(cx.listener(Self::back))
             .child(
                 h_flex()
                     .gap_2()

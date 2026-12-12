@@ -18,6 +18,7 @@ use crate::chart::sparkline::PathCache;
 use crate::collector;
 use crate::format;
 use crate::history::{Histories, Reading};
+use crate::keys::{self, Hold, HoldPause};
 use crate::look::rf_settings::ThemePref;
 use crate::look::{self, Look, Sources};
 use crate::perf::{self, PerfState};
@@ -154,6 +155,9 @@ pub struct TaskManager {
     /// The pages ignore new snapshots, so the numbers stand still while the user reads them. The histories keep
     /// being fed: the charts and the stored history have no hole when it ends.
     paused: bool,
+    /// Holding Ctrl pauses the pages.
+    hold: HoldPause,
+    _subs: Vec<Subscription>,
 }
 
 impl TaskManager {
@@ -247,6 +251,17 @@ impl TaskManager {
         })
         .detach();
 
+        let subs = vec![
+            // Ctrl released in another window is never seen here: the hold ends with the keyboard
+            cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active() && this.hold.lost_focus() {
+                    this.set_paused(false, cx);
+                }
+            }),
+            // a key pressed while Ctrl is down makes it a shortcut, not a hold
+            cx.observe_keystrokes(|this, _, _, _| this.hold.key_pressed()),
+        ];
+
         let mut this = Self {
             page: Page::Processes,
             processes,
@@ -273,16 +288,18 @@ impl TaskManager {
             expanded: None,
             perf_focus: cx.focus_handle(),
             paused: false,
+            hold: HoldPause::default(),
+            _subs: subs,
         };
         // the cards show "—" from the first frame, before any snapshot
         this.rebuild_readings();
+        // so the keys of the page act from the first moment
+        this.focus_page(window, cx);
         this
     }
 
     /// Freezes the pages on their last snapshot, or lets them follow again. The next snapshot after a resume is at
     /// most a second away.
-    // Nothing calls it yet: the keyboard step binds hold-Ctrl to it.
-    #[allow(dead_code)]
     pub fn set_paused(&mut self, paused: bool, cx: &mut Context<Self>) {
         if self.paused != paused {
             self.paused = paused;
@@ -294,6 +311,26 @@ impl TaskManager {
                 self.rebuild_readings();
             }
             cx.notify();
+        }
+    }
+
+    /// Ctrl went down or up. A Ctrl held for a moment pauses the pages; a quick one is a shortcut and does not.
+    fn ctrl_changed(&mut self, down: bool, cx: &mut Context<Self>) {
+        match self.hold.ctrl_changed(down, Instant::now()) {
+            Hold::Idle => {}
+            Hold::Wait => {
+                cx.spawn(async move |this, cx| {
+                    // a little over the hold time, so a timer that wakes early doesn't miss it
+                    cx.background_executor().timer(keys::HOLD + Duration::from_millis(10)).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.hold.due(Instant::now()) {
+                            this.set_paused(true, cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+            Hold::Resume => self.set_paused(false, cx),
         }
     }
 
@@ -309,10 +346,38 @@ impl TaskManager {
         }
     }
 
-    pub fn open(&mut self, page: Page, cx: &mut Context<Self>) {
+    /// Shows a page and gives it the keyboard, so its own keys (Delete, Esc, the arrows) act from the first press.
+    pub fn open(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.page = page;
         self.services.update(cx, |s, cx| s.set_shown(page == Page::Services, cx));
+        self.focus_page(window, cx);
         cx.notify();
+    }
+
+    fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.page {
+            Page::Processes => self.processes.update(cx, |p, cx| p.focus_table(window, cx)),
+            Page::Services => self.services.update(cx, |s, cx| s.focus_table(window, cx)),
+            // Esc closes the open panel: the page needs the keyboard focus for that
+            Page::Performance => window.focus(&self.perf_focus, cx),
+            Page::Startup => {}
+        }
+    }
+
+    /// Ctrl+F and "/": the search box of the page, where it has one.
+    fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.page {
+            Page::Processes => self.processes.update(cx, |p, cx| p.focus_search(window, cx)),
+            Page::Services => self.services.update(cx, |s, cx| s.focus_search(window, cx)),
+            Page::Performance | Page::Startup => {}
+        }
+    }
+
+    /// Ctrl+1..9: the page the digit names, if there is one yet.
+    fn go_digit(&mut self, digit: u8, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = keys::page_for_digit(digit) {
+            self.open(page, window, cx);
+        }
     }
 
     /// A sidebar card was clicked: its device on the Performance page.
@@ -320,7 +385,7 @@ impl TaskManager {
         self.expanded = Some(device);
         // so Esc closes the panel the card opened
         window.focus(&self.perf_focus, cx);
-        self.open(Page::Performance, cx);
+        self.open(Page::Performance, window, cx);
     }
 
     pub fn toggle_panel(&mut self, device: Device, window: &mut Window, cx: &mut Context<Self>) {
@@ -517,6 +582,28 @@ impl Render for TaskManager {
         let status = self.status_bar();
         v_flex()
             .size_full()
+            .key_context(keys::CONTEXT)
+            .on_action(cx.listener(|this, _: &keys::GoPage1, w, cx| this.go_digit(1, w, cx)))
+            .on_action(cx.listener(|this, _: &keys::GoPage2, w, cx| this.go_digit(2, w, cx)))
+            .on_action(cx.listener(|this, _: &keys::GoPage3, w, cx| this.go_digit(3, w, cx)))
+            .on_action(cx.listener(|this, _: &keys::GoPage4, w, cx| this.go_digit(4, w, cx)))
+            .on_action(cx.listener(|this, _: &keys::GoPage5, w, cx| this.go_digit(5, w, cx)))
+            .on_action(cx.listener(|this, _: &keys::GoPage6, w, cx| this.go_digit(6, w, cx)))
+            .on_action(cx.listener(|this, _: &keys::GoPage7, w, cx| this.go_digit(7, w, cx)))
+            .on_action(cx.listener(|this, _: &keys::GoPage8, w, cx| this.go_digit(8, w, cx)))
+            .on_action(cx.listener(|this, _: &keys::GoPage9, w, cx| this.go_digit(9, w, cx)))
+            .on_action(cx.listener(|this, _: &keys::NextPage, w, cx| {
+                let next = keys::cycle(this.page, true);
+                this.open(next, w, cx);
+            }))
+            .on_action(cx.listener(|this, _: &keys::PrevPage, w, cx| {
+                let prev = keys::cycle(this.page, false);
+                this.open(prev, w, cx);
+            }))
+            .on_action(cx.listener(|this, _: &keys::FocusSearch, w, cx| this.focus_search(w, cx)))
+            .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, _, cx| {
+                this.ctrl_changed(ev.modifiers.control, cx)
+            }))
             .bg(p.window_bg)
             .text_color(p.text)
             .text_sm()

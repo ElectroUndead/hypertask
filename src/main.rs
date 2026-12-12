@@ -13,6 +13,7 @@ mod history;
 mod i18n;
 mod i18n_en;
 mod icons;
+mod keys;
 mod look;
 mod motion;
 mod perf;
@@ -48,7 +49,9 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            keys::bind_keys(cx);
             procs::view::bind_keys(cx);
+            services::bind_keys(cx);
             perf::bind_keys(cx);
             cx.on_window_closed(|cx, _| {
                 // a trace session outlives its process unless it is stopped

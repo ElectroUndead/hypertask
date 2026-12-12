@@ -41,6 +41,20 @@ warm-up, one core = 100 %: Off 1.6 %, Power saving 1.9 %, Balanced 8.9 %, Smooth
 moved the charts for a quarter of each second, 3.3 %; minimized 0.2 %. A debug build costs about the same, so the
 time is GPUI's cost of drawing a window, not the chart code.
 
+## Keyboard
+
+| Keys | Does |
+|---|---|
+| Ctrl+1 to Ctrl+9 | the page in sidebar order (a number with no page yet does nothing) |
+| Ctrl+Tab, Ctrl+Shift+Tab | the next and the previous page, wrapping around |
+| Ctrl+F, / | the page's search box (a "/" typed in a text field stays a "/") |
+| Esc | one layer off: the search text, then the search box's hold on the keyboard, then the selection (on Performance, the open panel) |
+| Delete | ends the selected process (never while a text field has the keyboard) |
+| hold Ctrl | pauses the numbers while Ctrl is down, after 0.3 s so that a shortcut doesn't flicker them; the charts stand still too, and what comes meanwhile is kept in the history |
+
+Opening a page gives it the keyboard, so Delete, Esc and the arrows work at once. Ctrl+N (Run new task) comes with the
+tray step.
+
 ## Language
 
 The texts are in rustyfiles' format, so its maintainer's translation tools work on them: `t!("key")` in `src/text.rs`,

@@ -103,7 +103,7 @@ fn nav_item(page: Page, active: bool, look: &Look, cx: &mut Context<TaskManager>
         .when(active, |el| el.bg(p.tab_active).child(pill(look)))
         .when(!active, |el| el.hover(|s| s.bg(p.hover)))
         .child(page.label())
-        .on_click(cx.listener(move |this, _, _, cx| this.open(page, cx)))
+        .on_click(cx.listener(move |this, _, window, cx| this.open(page, window, cx)))
         .into_any_element()
 }
 
