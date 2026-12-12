@@ -904,5 +904,173 @@
   "key": "The rows keep their places while the pointer is busy on them. They move when it rests.",
   "tr": "The rows keep their places while the pointer is busy on them. They move when it rests.",
   "en": "The rows keep their places while the pointer is busy on them. They move when it rests."
+ },
+ {
+  "id": "0ec24245",
+  "key": "Details",
+  "tr": "Details",
+  "en": "Details"
+ },
+ {
+  "id": "e9260901",
+  "key": "Close details",
+  "tr": "Close details",
+  "en": "Close details"
+ },
+ {
+  "id": "c05b91ca",
+  "key": "Drag to resize. Double-click for the usual width.",
+  "tr": "Drag to resize. Double-click for the usual width.",
+  "en": "Drag to resize. Double-click for the usual width."
+ },
+ {
+  "id": "c8c0c44e",
+  "key": "This PC",
+  "tr": "This PC",
+  "en": "This PC"
+ },
+ {
+  "id": "dfc1d0bb",
+  "key": "Identity",
+  "tr": "Identity",
+  "en": "Identity"
+ },
+ {
+  "id": "9564a892",
+  "key": "Resources",
+  "tr": "Resources",
+  "en": "Resources"
+ },
+ {
+  "id": "ed3c96b0",
+  "key": "Members",
+  "tr": "Members",
+  "en": "Members"
+ },
+ {
+  "id": "4f1f0daa",
+  "key": "Totals",
+  "tr": "Totals",
+  "en": "Totals"
+ },
+ {
+  "id": "eb66e456",
+  "key": "Path",
+  "tr": "Path",
+  "en": "Path"
+ },
+ {
+  "id": "254b47fc",
+  "key": "Command line",
+  "tr": "Command line",
+  "en": "Command line"
+ },
+ {
+  "id": "9b22be74",
+  "key": "Owner",
+  "tr": "Owner",
+  "en": "Owner"
+ },
+ {
+  "id": "c156ee1d",
+  "key": "Parent",
+  "tr": "Parent",
+  "en": "Parent"
+ },
+ {
+  "id": "03d66880",
+  "key": "Handles",
+  "tr": "Handles",
+  "en": "Handles"
+ },
+ {
+  "id": "23244ec6",
+  "key": "Threads",
+  "tr": "Threads",
+  "en": "Threads"
+ },
+ {
+  "id": "99179537",
+  "key": "Page faults",
+  "tr": "Page faults",
+  "en": "Page faults"
+ },
+ {
+  "id": "4b2c10e7",
+  "key": "Private bytes",
+  "tr": "Private bytes",
+  "en": "Private bytes"
+ },
+ {
+  "id": "88ba4144",
+  "key": "Page file",
+  "tr": "Page file",
+  "en": "Page file"
+ },
+ {
+  "id": "4f0befe5",
+  "key": "Read",
+  "tr": "Read",
+  "en": "Read"
+ },
+ {
+  "id": "665c79fc",
+  "key": "Write",
+  "tr": "Write",
+  "en": "Write"
+ },
+ {
+  "id": "6aad8485",
+  "key": "Reading…",
+  "tr": "Reading…",
+  "en": "Reading…"
+ },
+ {
+  "id": "dcf35875",
+  "key": "Not available",
+  "tr": "Not available",
+  "en": "Not available"
+ },
+ {
+  "id": "4c5d554b",
+  "key": "{name} (PID {pid})",
+  "tr": "{name} (PID {pid})",
+  "en": "{name} (PID {pid})"
+ },
+ {
+  "id": "6223dfe4",
+  "key": "PID {pid} (ended)",
+  "tr": "PID {pid} (ended)",
+  "en": "PID {pid} (ended)"
+ },
+ {
+  "id": "795012ee",
+  "key": "{n} processes",
+  "tr": "{n} processes",
+  "en": "{n} processes"
+ },
+ {
+  "id": "5f38871b",
+  "key": "and {n} more",
+  "tr": "and {n} more",
+  "en": "and {n} more"
+ },
+ {
+  "id": "ee34b4aa",
+  "key": "Copy details",
+  "tr": "Copy details",
+  "en": "Copy details"
+ },
+ {
+  "id": "a1f12244",
+  "key": "Copy specs",
+  "tr": "Copy specs",
+  "en": "Copy specs"
+ },
+ {
+  "id": "3d9e67f7",
+  "key": "Copied to the clipboard",
+  "tr": "Copied to the clipboard",
+  "en": "Copied to the clipboard"
  }
 ]

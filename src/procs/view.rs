@@ -8,6 +8,7 @@ use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
@@ -19,7 +20,12 @@ use gpui_kit::*;
 use super::anim::Busy;
 use super::model::{RowKey, Sort, ViewMode, batch_targets};
 use super::table::{Cause, ProcTable, follow_cursor, sync_selection};
+use super::trend::Metric;
 use crate::icons::IconCache;
+use crate::inspector::details::DetailCache;
+use crate::inspector::model::{self as card, Content, Describe, Lazy};
+use crate::inspector::view::{self as card_view, Panel};
+use crate::inspector::{self, Drawer};
 use crate::keys::{self, Back, Layers, Step};
 use crate::look::Look;
 use crate::snapshot::{ProcKey, Snapshot};
@@ -32,7 +38,8 @@ crate::actions!(
     hypertask,
     [
         EndTask, EndTree, OpenLocation, Efficiency, SearchOnline, Properties, SelectAll, ExtendUp, ExtendDown,
-        PriorityIdle, PriorityBelowNormal, PriorityNormal, PriorityAboveNormal, PriorityHigh,
+        PriorityIdle, PriorityBelowNormal, PriorityNormal, PriorityAboveNormal, PriorityHigh, OpenInspector, CopyName,
+        CopyDetails,
     ]
 );
 
@@ -50,6 +57,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-a", SelectAll, Some(DELETE_CONTEXT)),
         KeyBinding::new("shift-up", ExtendUp, Some(DELETE_CONTEXT)),
         KeyBinding::new("shift-down", ExtendDown, Some(DELETE_CONTEXT)),
+        // the inspector opens on Enter; Ctrl+C copies the name, Ctrl+Shift+C everything the inspector says
+        KeyBinding::new("enter", OpenInspector, Some(DELETE_CONTEXT)),
+        KeyBinding::new("ctrl-c", CopyName, Some(DELETE_CONTEXT)),
+        KeyBinding::new("ctrl-shift-c", CopyDetails, Some(DELETE_CONTEXT)),
         KeyBinding::new("escape", Back, Some(CONTEXT)),
     ]);
 }
@@ -62,7 +73,30 @@ pub struct ViewChanged {
 
 impl EventEmitter<ViewChanged> for ProcessesView {}
 
-fn priority_action(p: Priority) -> Box<dyn Action> {
+/// The inspector was opened or closed, or its width changed: the window keeps them for the next start.
+pub struct InspectorChanged {
+    pub open: bool,
+    pub width: f32,
+}
+
+impl EventEmitter<InspectorChanged> for ProcessesView {}
+
+/// A device on the inspector's "This PC" card was clicked: its panel on the Performance page.
+pub struct OpenDevice(pub crate::app::Device);
+
+impl EventEmitter<OpenDevice> for ProcessesView {}
+
+/// What is being dragged while the inspector's edge is: nothing is shown for it, the width follows the pointer.
+#[derive(Clone)]
+struct EdgeDrag;
+
+impl Render for EdgeDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+pub(crate) fn priority_action(p: Priority) -> Box<dyn Action> {
     match p {
         Priority::Idle => Box::new(PriorityIdle),
         Priority::BelowNormal => Box::new(PriorityBelowNormal),
@@ -89,11 +123,27 @@ pub struct ProcessesView {
     announced: (ViewMode, Sort),
     /// A frame for the movement of the rows is waiting on a timer; one is enough.
     frame_armed: bool,
+    /// The inspector: how far it is open and how wide, what it has read about processes, and what the machine is.
+    drawer: Drawer,
+    details: DetailCache,
+    hardware: Option<Arc<crate::win::hwinfo::Hardware>>,
+    /// The paths of the inspector's CPU and memory curves, kept between frames.
+    curve_caches: [crate::chart::sparkline::PathCache; 2],
+    /// The open state and width last announced with `InspectorChanged`.
+    announced_drawer: (bool, f32),
+    /// A copy of the inspector's text waits for this process's details to be read.
+    copy_pending: Option<ProcKey>,
     _subs: Vec<Subscription>,
 }
 
 impl ProcessesView {
-    pub fn new(elevated: bool, view: (ViewMode, Sort), window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        elevated: bool,
+        view: (ViewMode, Sort),
+        inspector: (bool, f32),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (icons, mut icon_rx) = IconCache::new();
         let table = cx.new(|cx| {
             let mut delegate = ProcTable::new(icons);
@@ -174,6 +224,7 @@ impl ProcessesView {
         })
         .detach();
 
+        let drawer = Drawer::new(inspector.0, inspector.1);
         Self {
             table,
             search,
@@ -182,6 +233,12 @@ impl ProcessesView {
             look: None,
             announced: view,
             frame_armed: false,
+            drawer: drawer.clone(),
+            details: DetailCache::default(),
+            hardware: None,
+            curve_caches: Default::default(),
+            announced_drawer: (drawer.open, drawer.width),
+            copy_pending: None,
             _subs: subs,
         }
     }
@@ -205,7 +262,7 @@ impl ProcessesView {
             search_text: !search.value().is_empty(),
             search_focused: search.focus_handle(cx).is_focused(window),
             selection: self.table.read(cx).delegate().selection.cursor().is_some(),
-            panel_open: false,
+            panel_open: self.drawer.open,
         };
         match keys::escape_step(layers) {
             Step::ClearSearch => {
@@ -218,9 +275,118 @@ impl ProcessesView {
                 t.delegate_mut().selection.clear();
                 t.clear_selection(cx);
             }),
-            Step::ClosePanel | Step::Nothing => {}
+            Step::ClosePanel => self.set_inspector(false, window, cx),
+            Step::Nothing => {}
         }
     }
+
+    /// What the machine is, for the inspector's "This PC" card.
+    pub fn set_hardware(&mut self, hardware: Arc<crate::win::hwinfo::Hardware>, cx: &mut Context<Self>) {
+        self.hardware = Some(hardware);
+        cx.notify();
+    }
+
+    /// Opens or closes the inspector. The keyboard stays with the table.
+    pub fn set_inspector(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drawer.open != open {
+            let animate = self.table.read(cx).delegate().anim.animate();
+            self.drawer.set_open(open, Instant::now(), animate);
+            self.announce_drawer(cx);
+        }
+        self.focus_table(window, cx);
+        cx.notify();
+    }
+
+    fn open_inspector(&mut self, _: &OpenInspector, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_inspector(true, window, cx);
+    }
+
+    /// The drawer's edge was dragged, or double-clicked.
+    fn set_inspector_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        if self.drawer.width != width {
+            self.drawer.width = width;
+            self.announce_drawer(cx);
+            cx.notify();
+        }
+    }
+
+    fn announce_drawer(&mut self, cx: &mut Context<Self>) {
+        let now = (self.drawer.open, self.drawer.width);
+        if now != self.announced_drawer {
+            self.announced_drawer = now;
+            cx.emit(InspectorChanged { open: now.0, width: now.1 });
+        }
+    }
+
+    /// A device on the "This PC" card: its panel on the Performance page.
+    pub(crate) fn open_device(&mut self, device: crate::app::Device, cx: &mut Context<Self>) {
+        cx.emit(OpenDevice(device));
+    }
+
+    /// The card for the selection, from the table as it stands. Details a process has not yet been asked for are
+    /// asked for here, once, on a thread of their own: the card shows "Reading…" until they come.
+    fn card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Content {
+        let content = {
+            let d = self.table.read(cx).delegate();
+            let rows: Vec<&super::model::Row> = d.rows.iter().filter(|r| d.selection.contains(&r.key)).collect();
+            let details = &self.details;
+            card::describe(&Describe {
+                snap: d.snap.as_deref(),
+                rows: &rows,
+                hardware: self.hardware.as_deref(),
+                details: &|k| details.get(&k),
+            })
+        };
+        if let Content::Process(p) = &content
+            && matches!(p.details, Lazy::Loading)
+            && self.details.should_start(p.key, Instant::now())
+        {
+            let key = p.key;
+            let job = crate::blocking::run("hypertask-details", move || crate::win::process::read_details(key).ok());
+            cx.spawn_in(window, async move |this, cx| {
+                // a thread that could not start answers nothing: the details stay "not available"
+                let answer = job.await.flatten();
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.details.finished(key, answer);
+                    // a copy that was waiting for these details
+                    if this.copy_pending == Some(key) {
+                        this.copy_pending = None;
+                        // only while it is still the selected one: a copy must not land after the user moved on
+                        if this.table.read(cx).delegate().selection.cursor() == Some(&RowKey::Proc(key)) {
+                            this.copy_details(window, cx);
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        content
+    }
+
+    /// Ctrl+C: the name of the selected row, or the names of the selected rows.
+    fn copy_name(&mut self, _: &CopyName, window: &mut Window, cx: &mut Context<Self>) {
+        let content = self.card(window, cx);
+        if let Some(names) = card::copy_name(&content) {
+            cx.write_to_clipboard(ClipboardItem::new_string(names));
+            window.push_notification(Notification::success(text::copied()), cx);
+        }
+    }
+
+    /// Ctrl+Shift+C and the Copy button: everything the inspector says about the selection. A process whose command
+    /// line and owner are still being read is copied when they arrive, not with "Reading…" in place of them.
+    pub(crate) fn copy_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let content = self.card(window, cx);
+        if let Content::Process(p) = &content
+            && matches!(p.details, Lazy::Loading)
+        {
+            self.copy_pending = Some(p.key);
+            return;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(card::copy_text(&content)));
+        window.push_notification(Notification::success(text::copied()), cx);
+    }
+
 
     pub fn set_look(&mut self, look: &Look, cx: &mut Context<Self>) {
         self.look = Some(*look);
@@ -312,7 +478,7 @@ impl ProcessesView {
         self.confirm_end(true, window, cx);
     }
 
-    fn confirm_end(&mut self, tree: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn confirm_end(&mut self, tree: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some((snap, keys, name)) = self.picked(cx) else {
             return;
         };
@@ -352,7 +518,7 @@ impl ProcessesView {
 
     /// Efficiency mode for the selected processes and every process of the selected apps: on unless it is on in all of
     /// them already, as Task Manager's button toggles it.
-    fn efficiency(&mut self, _: &Efficiency, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn efficiency(&mut self, _: &Efficiency, window: &mut Window, cx: &mut Context<Self>) {
         let Some((snap, keys, name)) = self.picked(cx) else {
             return;
         };
@@ -408,7 +574,7 @@ impl ProcessesView {
     }
 
     /// The program's name searched for on the web, as Task Manager's "Search online".
-    fn search_online(&mut self, _: &SearchOnline, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn search_online(&mut self, _: &SearchOnline, _: &mut Window, cx: &mut Context<Self>) {
         let Some(row) = self.table.read(cx).delegate().selected_row().cloned() else {
             return;
         };
@@ -497,7 +663,7 @@ impl ProcessesView {
         window.push_notification(note, cx);
     }
 
-    fn open_location(&mut self, _: &OpenLocation, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_location(&mut self, _: &OpenLocation, window: &mut Window, cx: &mut Context<Self>) {
         let Some(row) = self.table.read(cx).delegate().selected_row().cloned() else {
             return;
         };
@@ -521,7 +687,7 @@ impl ProcessesView {
 }
 
 impl Render for ProcessesView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The rows that are sliding, fading in or out: this frame's places, and the next frame if any are still moving
         // (the view is cached, so it asks for its own redraws).
         let busy = self.table.update(cx, |t, cx| {
@@ -537,6 +703,9 @@ impl Render for ProcessesView {
             Busy::Frame => Some(FRAME),
             Busy::After(wait) => Some(wait),
         };
+        // the inspector opening or closing is drawn at the same rate; shut, it asks for nothing
+        let progress = self.drawer.frame(Instant::now());
+        let wait = if self.drawer.moving() { Some(wait.map_or(FRAME, |w| w.min(FRAME))) } else { wait };
         if let Some(wait) = wait
             && !self.frame_armed
         {
@@ -550,6 +719,35 @@ impl Render for ProcessesView {
             })
             .detach();
         }
+        // what the inspector shows, made only while it is on screen: a shut drawer does no work
+        let drawer_open = self.drawer.open;
+        let drawn = (drawer_open || progress > 0.002).then(|| {
+            let content = self.card(window, cx);
+            let (curves, icon) = self.table.update(cx, |t, _| {
+                let d = t.delegate_mut();
+                let key = match &content {
+                    Content::Process(p) => Some(RowKey::Proc(p.key)),
+                    Content::Group(g) => Some(g.key.clone()),
+                    _ => None,
+                };
+                let curves = match &key {
+                    Some(k) => [d.series(k, Metric::Cpu), d.series(k, Metric::Memory)],
+                    None => [None, None],
+                };
+                let exe = match &content {
+                    Content::Process(p) => Some(p.exe.clone().map_or_else(|| crate::icons::GENERIC_EXE.clone(), Arc::new)),
+                    Content::Group(g) => Some(g.exe.clone().map_or_else(|| crate::icons::GENERIC_EXE.clone(), Arc::new)),
+                    _ => None,
+                };
+                (curves, exe.and_then(|e| d.icons.get(&e)))
+            });
+            // the colours are known from the first frame; a view without them has nothing to draw
+            self.look.map(|look| {
+                let panel = Panel { content: &content, look: &look, icon, curves, caches: &self.curve_caches };
+                (look, card_view::panel(panel, cx))
+            })
+        });
+        let width = inspector::clamp_width(self.drawer.width, f32::from(window.viewport_size().width) - 176.0);
         let d = self.table.read(cx).delegate();
         let mode = d.view.mode;
         // a section's heading is not a process: it is never part of the selection
@@ -585,6 +783,9 @@ impl Render for ProcessesView {
             .on_action(cx.listener(Self::search_online))
             .on_action(cx.listener(Self::properties))
             .on_action(cx.listener(Self::back))
+            .on_action(cx.listener(Self::open_inspector))
+            .on_action(cx.listener(Self::copy_name))
+            .on_action(cx.listener(|this, _: &CopyDetails, window, cx| this.copy_details(window, cx)))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(|this, _: &ExtendUp, _, cx| this.extend(-1, cx)))
             .on_action(cx.listener(|this, _: &ExtendDown, _, cx| this.extend(1, cx)))
@@ -635,6 +836,19 @@ impl Render for ProcessesView {
                         )
                     })
                     .child(div().flex_1())
+                    .child(
+                        Button::new("inspector-toggle")
+                            .icon(Icon::new(IconName::Info).path(if drawer_open {
+                                "icons/panel-right-close.svg"
+                            } else {
+                                "icons/panel-right-open.svg"
+                            }))
+                            .small()
+                            .ghost()
+                            .selected(drawer_open)
+                            .tooltip(text::details())
+                            .on_click(cx.listener(move |this, _, window, cx| this.set_inspector(!drawer_open, window, cx))),
+                    )
                     .child(
                         Button::new("priority")
                             .label(text::priority())
@@ -695,6 +909,14 @@ impl Render for ProcessesView {
                     .id("process-table")
                     .flex_1()
                     .min_h_0()
+                    // the inspector lies over the table's right edge
+                    .relative()
+                    // its edge dragged: the width follows the pointer, wherever in the window it goes
+                    .on_drag_move(cx.listener(|this, e: &DragMoveEvent<EdgeDrag>, _, cx| {
+                        let (right, x, whole) =
+                            (f32::from(e.bounds.right()), f32::from(e.event.position.x), f32::from(e.bounds.size.width));
+                        this.set_inspector_width(inspector::dragged_width(right, x, whole), cx);
+                    }))
                     // a refresh does not reorder the rows under a pointer that is busy on them (`anim`)
                     .on_hover(cx.listener(|this, inside: &bool, _, cx| {
                         let inside = *inside;
@@ -704,7 +926,51 @@ impl Render for ProcessesView {
                         this.table.update(cx, |t, _| t.delegate_mut().pointer_stirred());
                     }))
                     // tall enough for a load column's total above its name
-                    .child(DataTable::new(&self.table).stripe(true).header_row_height(px(44.))),
+                    .child(DataTable::new(&self.table).stripe(true).header_row_height(px(44.)))
+                    .when_some(drawn.flatten(), |el, (look, panel)| {
+                        el.child(
+                            div()
+                                .id("inspector")
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                // it slides in from the right as it fades in
+                                .right(px(-(1.0 - progress) * inspector::SLIDE))
+                                .w(px(width))
+                                .opacity(progress)
+                                .bg(look.palette.card_bg)
+                                .border_l_1()
+                                .border_color(look.palette.border)
+                                .shadow_md()
+                                // a click on the drawer is not a click on the table behind it
+                                .occlude()
+                                .child(panel)
+                                .child(
+                                    div()
+                                        .id("inspector-edge")
+                                        .absolute()
+                                        .left(px(-3.))
+                                        .top_0()
+                                        .bottom_0()
+                                        .w(px(7.))
+                                        .cursor_col_resize()
+                                        .tooltip(|window, cx| Tooltip::new(text::resize_tip()).build(window, cx))
+                                        .on_drag(EdgeDrag, |drag, _, _, cx| {
+                                            cx.stop_propagation();
+                                            cx.new(|_| drag.clone())
+                                        })
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                                                // a double click gives the usual width back
+                                                if e.click_count == 2 {
+                                                    this.set_inspector_width(inspector::DEFAULT_WIDTH, cx);
+                                                }
+                                            }),
+                                        ),
+                                ),
+                        )
+                    }),
             )
     }
 }

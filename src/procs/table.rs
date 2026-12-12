@@ -414,6 +414,21 @@ impl ProcTable {
         Some(series)
     }
 
+    /// The chart of a row's CPU or memory for the inspector: the one the row's cell shows, built once per snapshot, so
+    /// the inspector's drawn paths are kept between frames as well.
+    pub fn series(&mut self, key: &RowKey, metric: Metric) -> Option<Arc<Series>> {
+        let slot = match metric {
+            Metric::Cpu => 0,
+            Metric::Memory => 1,
+        };
+        if let Some(s) = self.sparks[slot].get(key) {
+            return Some(s.clone());
+        }
+        let series = self.trends.series(key, metric)?;
+        self.sparks[slot].insert(key.clone(), series.clone());
+        Some(series)
+    }
+
     fn cell_text(&self, row_ix: usize, col_ix: usize) -> String {
         let Some(r) = self.rows.get(row_ix) else {
             return String::new();

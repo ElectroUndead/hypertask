@@ -3,19 +3,22 @@
 
 use std::fmt;
 
+use windows::Wdk::System::Threading::{NtQueryInformationProcess, ProcessCommandLineInformation};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, HANDLE,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, HANDLE, HLOCAL, LocalFree, UNICODE_STRING,
 };
+use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+use windows::Win32::Security::{GetTokenInformation, LookupAccountSidW, SID_NAME_USE, TOKEN_QUERY, TOKEN_USER, TokenUser};
 use windows::Win32::System::Threading::{
     ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcessId, GetProcessTimes, HIGH_PRIORITY_CLASS,
-    IsProcessCritical, OpenProcess, PROCESS_CREATION_FLAGS,
+    IsProcessCritical, OpenProcess, OpenProcessToken, PROCESS_CREATION_FLAGS,
     GetProcessInformation, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, PROCESS_ACCESS_RIGHTS,
     PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_INFORMATION,
     PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_SET_INFORMATION, PROCESS_TERMINATE, ProcessPowerThrottling, SetPriorityClass, SetProcessInformation,
     TerminateProcess,
 };
-use windows::core::BOOL;
+use windows::core::{BOOL, PCWSTR, PWSTR};
 
 use super::sysproc::filetime_ticks;
 use crate::snapshot::ProcKey;
@@ -277,6 +280,131 @@ pub fn terminate_all(targets: &[ProcKey]) -> KillReport {
     report
 }
 
+/// What the inspector shows about a process and the snapshot does not carry: Windows only hands these out one
+/// process at a time, each through its own call, so they are read when the inspector asks and never for every row.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Details {
+    /// The whole command line, as the process was started. `None` where Windows does not give it (another user's
+    /// process, or a protected one, unelevated).
+    pub command_line: Option<String>,
+    /// "DOMAIN\name" of the account the process runs as.
+    pub owner: Option<String>,
+}
+
+/// The longest command line read: Windows allows 32 767 characters, which is 64 KiB, plus the header. A larger
+/// answer is refused, so a process cannot make the reader allocate without bound.
+const COMMAND_LINE_CAP: usize = 128 * 1024;
+
+/// Reads a process's command line and owner. It can block on a slow or stuck process, so it is called only from a
+/// thread of its own (`blocking::run`), never the interface's. The PID is checked against the creation time first, as
+/// for ending, so a PID that was reused is never described as the old process.
+pub fn read_details(target: ProcKey) -> Result<Details, KillError> {
+    let h = open_with(target.pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+    unsafe {
+        let (mut created, mut exited, mut kernel, mut user) = Default::default();
+        if GetProcessTimes(h.0, &mut created, &mut exited, &mut kernel, &mut user).is_ok()
+            && filetime_ticks(created) != target.start_time
+        {
+            return Err(KillError::Reused);
+        }
+    }
+    Ok(Details { command_line: command_line(&h), owner: owner(&h) })
+}
+
+fn command_line(h: &Handle) -> Option<String> {
+    // 8-byte units: the UNICODE_STRING at the front is read in place and wants its pointer's alignment
+    let mut buf = vec![0u64; 1024];
+    loop {
+        let mut needed = 0u32;
+        let status = unsafe {
+            NtQueryInformationProcess(
+                h.0,
+                ProcessCommandLineInformation,
+                buf.as_mut_ptr().cast(),
+                (buf.len() * 8) as u32,
+                &mut needed,
+            )
+        };
+        if status.is_ok() {
+            // SAFETY: a `u64` slice viewed as the bytes it holds
+            let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), buf.len() * 8) };
+            return unicode_string_in(bytes);
+        }
+        // STATUS_BUFFER_OVERFLOW, STATUS_BUFFER_TOO_SMALL and STATUS_INFO_LENGTH_MISMATCH: the answer says how much
+        let too_small = matches!(status.0 as u32, 0x8000_0005 | 0xC000_0023 | 0xC000_0004);
+        let want = needed as usize;
+        if !too_small || want <= buf.len() * 8 || want > COMMAND_LINE_CAP {
+            return None;
+        }
+        buf = vec![0u64; want.div_ceil(8)];
+    }
+}
+
+/// The text of the UNICODE_STRING at the front of `buf`, whose characters follow it inside the same buffer. A
+/// pointer that leaves the buffer, or a length that does not fit, gives `None`: the bytes come from the system, but
+/// the reader does not trust them to be well formed.
+fn unicode_string_in(buf: &[u8]) -> Option<String> {
+    let head = size_of::<UNICODE_STRING>();
+    if buf.len() < head {
+        return None;
+    }
+    // SAFETY: `buf` holds at least a whole UNICODE_STRING, and the read does not need alignment
+    let us: UNICODE_STRING = unsafe { std::ptr::read_unaligned(buf.as_ptr().cast()) };
+    let len = us.Length as usize;
+    if len == 0 {
+        return None;
+    }
+    let (base, at) = (buf.as_ptr() as usize, us.Buffer.0 as usize);
+    let start = at.checked_sub(base)?;
+    if !len.is_multiple_of(2) || start < head || start.checked_add(len)? > buf.len() {
+        return None;
+    }
+    let units: Vec<u16> = buf[start..start + len].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+    Some(String::from_utf16_lossy(&units))
+}
+
+/// The account the process's token belongs to, "DOMAIN\name"; the SID's own text when the account cannot be named.
+fn owner(h: &Handle) -> Option<String> {
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(h.0, TOKEN_QUERY, &mut token).ok()?;
+        let token = Handle(token);
+        let mut needed = 0u32;
+        let _ = GetTokenInformation(token.0, TokenUser, None, 0, &mut needed);
+        if needed == 0 || needed as usize > 4096 {
+            return None;
+        }
+        let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
+        GetTokenInformation(token.0, TokenUser, Some(buf.as_mut_ptr().cast()), (buf.len() * 8) as u32, &mut needed)
+            .ok()?;
+        let sid = (*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        let (mut name, mut domain) = ([0u16; 256], [0u16; 256]);
+        let (mut name_len, mut domain_len) = (name.len() as u32, domain.len() as u32);
+        let mut kind = SID_NAME_USE::default();
+        if LookupAccountSidW(
+            PCWSTR::null(),
+            sid,
+            Some(PWSTR(name.as_mut_ptr())),
+            &mut name_len,
+            Some(PWSTR(domain.as_mut_ptr())),
+            &mut domain_len,
+            &mut kind,
+        )
+        .is_ok()
+            && name_len > 0
+        {
+            let name = String::from_utf16_lossy(&name[..name_len as usize]);
+            let domain = String::from_utf16_lossy(&domain[..domain_len as usize]);
+            return Some(if domain.is_empty() { name } else { format!("{domain}\\{name}") });
+        }
+        let mut text = PWSTR::null();
+        ConvertSidToStringSidW(sid, &mut text).ok()?;
+        let s = text.to_string().ok();
+        let _ = LocalFree(Some(HLOCAL(text.0.cast())));
+        s
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -425,5 +553,90 @@ mod tests {
         );
         let status = child.wait().unwrap();
         assert_eq!(status.code(), Some(1));
+    }
+
+    /// A UNICODE_STRING followed by its characters, the way the system returns a command line.
+    fn canned(text: &str) -> Vec<u8> {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let head = size_of::<UNICODE_STRING>();
+        let mut buf = vec![0u8; head + units.len() * 2];
+        let at = buf.as_ptr() as usize + head;
+        buf[0..2].copy_from_slice(&((units.len() * 2) as u16).to_le_bytes());
+        buf[2..4].copy_from_slice(&((units.len() * 2) as u16).to_le_bytes());
+        buf[8..16].copy_from_slice(&(at as u64).to_le_bytes());
+        for (i, u) in units.iter().enumerate() {
+            buf[head + i * 2..head + i * 2 + 2].copy_from_slice(&u.to_le_bytes());
+        }
+        buf
+    }
+
+    #[test]
+    fn a_command_line_is_read_from_the_returned_buffer() {
+        assert_eq!(unicode_string_in(&canned(r#""C:\Program Files\App\app.exe" --flag "é""#)).as_deref(), Some(r#""C:\Program Files\App\app.exe" --flag "é""#));
+    }
+
+    #[test]
+    fn a_pointer_that_leaves_the_buffer_gives_nothing() {
+        let mut buf = canned("abc");
+        // points before the characters, into the header itself
+        let inside = (buf.as_ptr() as usize + 8) as u64;
+        buf[8..16].copy_from_slice(&inside.to_le_bytes());
+        assert_eq!(unicode_string_in(&buf), None);
+        // points far outside
+        buf[8..16].copy_from_slice(&1u64.to_le_bytes());
+        assert_eq!(unicode_string_in(&buf), None);
+        // a length that runs past the end
+        let mut buf = canned("abc");
+        buf[0..2].copy_from_slice(&200u16.to_le_bytes());
+        assert_eq!(unicode_string_in(&buf), None);
+        // an odd length, an empty string and a buffer too short to hold the header
+        let mut buf = canned("abc");
+        buf[0..2].copy_from_slice(&5u16.to_le_bytes());
+        assert_eq!(unicode_string_in(&buf), None);
+        assert_eq!(unicode_string_in(&canned("")), None);
+        assert_eq!(unicode_string_in(&[0u8; 4]), None);
+    }
+
+    fn own_key() -> ProcKey {
+        let pid = std::process::id();
+        let start_time =
+            crate::win::sysproc::processes(&mut Vec::new()).unwrap().into_iter().find(|p| p.pid == pid).unwrap().create_time;
+        ProcKey { pid, start_time }
+    }
+
+    #[test]
+    fn the_details_of_our_own_process_are_read() {
+        let d = read_details(own_key()).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let name = exe.file_name().unwrap().to_string_lossy().to_lowercase();
+        let line = d.command_line.expect("a process can read its own command line");
+        assert!(line.to_lowercase().contains(&name), "{line}");
+        let owner = d.owner.expect("and its own owner");
+        assert!(!owner.is_empty());
+        // the same account the environment names
+        let user = std::env::var("USERNAME").unwrap_or_default();
+        assert!(user.is_empty() || owner.to_lowercase().ends_with(&user.to_lowercase()), "{owner} / {user}");
+    }
+
+    #[test]
+    fn details_of_a_reused_pid_are_refused() {
+        let wrong = ProcKey { pid: std::process::id(), start_time: 1 };
+        assert_eq!(read_details(wrong), Err(KillError::Reused));
+    }
+
+    #[test]
+    fn the_details_of_a_child_show_its_arguments() {
+        let mut child = std::process::Command::new("cmd").args(["/c", "ping -n 30 127.0.0.1 >nul"]).spawn().unwrap();
+        let start_time = crate::win::sysproc::processes(&mut Vec::new())
+            .unwrap()
+            .into_iter()
+            .find(|p| p.pid == child.id())
+            .unwrap()
+            .create_time;
+        let d = read_details(ProcKey { pid: child.id(), start_time });
+        child.kill().unwrap();
+        let _ = child.wait();
+        let line = d.unwrap().command_line.unwrap();
+        assert!(line.contains("ping -n 30"), "{line}");
     }
 }

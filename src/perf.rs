@@ -53,7 +53,7 @@ struct Panel {
     details: Vec<String>,
 }
 
-fn subtitle(device: Device, hw: &Hardware) -> Option<String> {
+pub(crate) fn subtitle(device: Device, hw: &Hardware) -> Option<String> {
     match device {
         Device::Cpu => hw.cpu.name.clone(),
         Device::Memory => hw.memory.installed.map(format::bytes),
@@ -64,7 +64,7 @@ fn subtitle(device: Device, hw: &Hardware) -> Option<String> {
 }
 
 /// What the machine is, after the live figures: the lines Task Manager lists under each chart.
-fn hardware_details(device: Device, hw: &Hardware) -> Vec<String> {
+pub(crate) fn hardware_details(device: Device, hw: &Hardware) -> Vec<String> {
     let mut v = Vec::new();
     let mut add = |label: &str, value: Option<String>| {
         if let Some(value) = value {
@@ -122,7 +122,7 @@ fn hardware_details(device: Device, hw: &Hardware) -> Vec<String> {
     v
 }
 
-fn details(device: Device, snap: &Snapshot) -> Vec<String> {
+pub(crate) fn details(device: Device, snap: &Snapshot) -> Vec<String> {
     let opt = |v: Option<String>| v.unwrap_or_else(|| text::NO_VALUE.into());
     let d = &snap.devices;
     match device {

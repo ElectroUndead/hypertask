@@ -13,6 +13,7 @@ mod history;
 mod i18n;
 mod i18n_en;
 mod icons;
+mod inspector;
 mod keys;
 mod look;
 mod motion;

@@ -562,3 +562,90 @@ pub fn sorting_held() -> &'static str {
 pub fn sorting_held_tip() -> &'static str {
     t!("The rows keep their places while the pointer is busy on them. They move when it rests.")
 }
+
+// Inspector
+pub fn details() -> &'static str {
+    t!("Details")
+}
+pub fn close_details() -> &'static str {
+    t!("Close details")
+}
+pub fn resize_tip() -> &'static str {
+    t!("Drag to resize. Double-click for the usual width.")
+}
+pub fn this_pc() -> &'static str {
+    t!("This PC")
+}
+pub fn section_identity() -> &'static str {
+    t!("Identity")
+}
+pub fn section_resources() -> &'static str {
+    t!("Resources")
+}
+pub fn section_members() -> &'static str {
+    t!("Members")
+}
+pub fn section_totals() -> &'static str {
+    t!("Totals")
+}
+pub fn field_path() -> &'static str {
+    t!("Path")
+}
+pub fn field_command_line() -> &'static str {
+    t!("Command line")
+}
+pub fn field_owner() -> &'static str {
+    t!("Owner")
+}
+pub fn field_parent() -> &'static str {
+    t!("Parent")
+}
+pub fn field_handles() -> &'static str {
+    t!("Handles")
+}
+pub fn field_threads() -> &'static str {
+    t!("Threads")
+}
+pub fn field_page_faults() -> &'static str {
+    t!("Page faults")
+}
+pub fn field_private_bytes() -> &'static str {
+    t!("Private bytes")
+}
+pub fn field_page_file() -> &'static str {
+    t!("Page file")
+}
+pub fn field_read() -> &'static str {
+    t!("Read")
+}
+pub fn field_write() -> &'static str {
+    t!("Write")
+}
+pub fn reading() -> &'static str {
+    t!("Reading…")
+}
+pub fn not_available() -> &'static str {
+    t!("Not available")
+}
+/// A process by name and PID: "chrome.exe (PID 1234)".
+pub fn parent_alive(name: &str, pid: u32) -> String {
+    fill(t!("{name} (PID {pid})"), &[("name", name), ("pid", &pid.to_string())])
+}
+pub fn parent_ended(pid: u32) -> String {
+    fill(t!("PID {pid} (ended)"), &[("pid", &pid.to_string())])
+}
+pub fn n_processes(n: usize) -> String {
+    fill(t!("{n} processes"), &[("n", &n.to_string())])
+}
+pub fn more_members(n: usize) -> String {
+    fill(t!("and {n} more"), &[("n", &n.to_string())])
+}
+pub fn copy_details() -> &'static str {
+    t!("Copy details")
+}
+pub fn copy_specs() -> &'static str {
+    t!("Copy specs")
+}
+pub fn copied() -> &'static str {
+    t!("Copied to the clipboard")
+}

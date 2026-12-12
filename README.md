@@ -165,6 +165,27 @@ waits for the old window to close instead of handing the start back to it.
 - When access is denied, the message says administrator rights are needed. The sidebar's bottom item restarts
   HyperTask elevated.
 - The status line shows the process count, how long a collection pass takes, and what HyperTask itself costs.
+- The inspector (`src/inspector`) is a drawer over the table's right edge: Enter or the button in the toolbar opens
+  it, the cross or Esc (after the search and the selection) closes it. It is an overlay, so the columns never
+  move when it opens; it comes in by a spring (about 200 ms, at once with Animations off). Drag its left edge to
+  resize it, double-click the edge for the usual 340 px; whether it is open and how wide is kept. What it says
+  follows the selection:
+  - nothing selected: this PC, device by device (load now, the device's name once read, a few live figures); a
+    click opens the device on the Performance tab, and Copy specs copies the full specs;
+  - one process: its icon and name, the last half minute of its CPU and memory, then Identity (path, command line,
+    owner, parent) and Resources (CPU, memory, private bytes, page file, read and write rates, GPU, network,
+    handles, threads, page faults), and the actions row (End, End tree, Priority, Efficiency mode, Location,
+    Search online, Copy details);
+  - an application group: the totals of its processes and its members, the busiest first;
+  - several rows: the totals of the processes they stand for (each once) and the batch actions.
+  The command line and the owner are not in the snapshot, because Windows hands them out one process at a time
+  (`NtQueryInformationProcess`, the process's token). They are read when a process is shown, on a thread of their
+  own (`win/process.rs`, `inspector/details.rs`): at most three reads at once, one given up on after 5 s (shown as
+  "Not available"; its place is free again), and 64 answers kept. The PID is checked against the creation time
+  first, as for ending. While they are read the lines say "Reading…"; a copy waits for them instead of copying
+  that. A protected or another user's process gives "Not available" unelevated. The handle count is the snapshot's
+  (read every second), not a separate call. Ctrl+C copies the name (the names, for several rows), Ctrl+Shift+C
+  everything the inspector says. The curves are the table cells' own 30 seconds, not a minute.
 
 The Network column counts each process's traffic from an ETW session on the Microsoft-Windows-Kernel-Network
 provider (TCP and UDP send and receive, IPv4 and IPv6), as Resource Monitor does (`src/win/netetw.rs`). Traffic that

@@ -48,6 +48,9 @@ pub struct State {
     pub rail_collapsed: bool,
     pub view_mode: Option<String>,
     pub sort: Option<SavedSort>,
+    /// The inspector drawer is open, and how wide the user made it (`None`: the usual width).
+    pub inspector_open: bool,
+    pub inspector_width: Option<f32>,
 }
 
 impl State {
@@ -72,6 +75,8 @@ impl State {
             rail_collapsed: field(map, "rail_collapsed"),
             view_mode: field(map, "view_mode"),
             sort: field(map, "sort"),
+            inspector_open: field(map, "inspector_open"),
+            inspector_width: field(map, "inspector_width"),
         }
     }
 
@@ -151,6 +156,8 @@ mod tests {
             rail_collapsed: true,
             view_mode: Some("tree".into()),
             sort: Some(SavedSort { key: "cpu".into(), desc: true }),
+            inspector_open: true,
+            inspector_width: Some(412.5),
         };
         assert_eq!(State::parse(&s.to_json()), s);
     }
@@ -176,6 +183,19 @@ mod tests {
         assert_eq!(s.sort, Some(SavedSort { key: "cpu".into(), desc: true }));
         // unknown fields from a newer version are ignored
         assert_eq!(State::parse(r#"{"inspector": {"w": 340}}"#), State::default());
+    }
+
+    #[test]
+    fn the_inspector_keeps_its_state_and_a_wrong_field_costs_only_itself() {
+        let s = State::parse(r#"{"inspector_open": true, "inspector_width": 380}"#);
+        assert!(s.inspector_open);
+        assert_eq!(s.inspector_width, Some(380.0));
+        let s = State::parse(r#"{"inspector_open": "yes", "inspector_width": "wide", "page": "services"}"#);
+        assert!(!s.inspector_open);
+        assert_eq!(s.inspector_width, None);
+        assert_eq!(s.page.as_deref(), Some("services"));
+        // closed and at the usual width is what no file at all gives
+        assert!(!State::default().inspector_open && State::default().inspector_width.is_none());
     }
 
     #[test]

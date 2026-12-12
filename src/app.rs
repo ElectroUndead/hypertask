@@ -25,7 +25,7 @@ use crate::motion::spring::{Motion, Spring};
 use crate::perf::{self, PerfState};
 use crate::procs::model::{Sort, SortKey, ViewMode};
 use crate::procs::strip::{self, Click, Hot, StripMode, StripState, Tile};
-use crate::procs::view::{ProcessesView, ViewChanged};
+use crate::procs::view::{InspectorChanged, OpenDevice, ProcessesView, ViewChanged};
 use crate::rail::{self, RailState};
 use crate::snapshot::Snapshot;
 use crate::state::{self, Rect, SavedSort, SavedWindow, State};
@@ -204,6 +204,8 @@ pub struct TaskManager {
     /// What is kept for the next start: the window as last seen, and the Processes view as last announced.
     window_state: Option<SavedWindow>,
     view: (ViewMode, Sort),
+    /// The inspector drawer as last announced: open, and its width.
+    inspector: (bool, f32),
     /// A write of the state is waiting out `SAVE_DELAY`.
     save_armed: bool,
     _subs: Vec<Subscription>,
@@ -244,7 +246,8 @@ impl TaskManager {
                 .unwrap_or_default(),
         );
         let elevated = crate::win::shell::is_elevated();
-        let processes = cx.new(|cx| ProcessesView::new(elevated, view, window, cx));
+        let inspector = (saved.inspector_open, saved.inspector_width.unwrap_or(crate::inspector::DEFAULT_WIDTH));
+        let processes = cx.new(|cx| ProcessesView::new(elevated, view, inspector, window, cx));
         processes.update(cx, |p, cx| p.set_look(&look, cx));
         let services = cx.new(|cx| crate::services::ServicesView::new(elevated, window, cx));
         services.update(cx, |s, cx| s.set_look(&look, cx));
@@ -257,7 +260,9 @@ impl TaskManager {
                 let (p, e, lp) = crate::win::hwinfo::class_counts(&hw.cpu.core_classes);
                 log::debug!("processor cores: {p} performance, {e} efficiency, {lp} low-power");
                 let _ = this.update(cx, |this, cx| {
-                    this.hardware = Some(Arc::new(hw));
+                    let hw = Arc::new(hw);
+                    this.processes.update(cx, |p, cx| p.set_hardware(hw.clone(), cx));
+                    this.hardware = Some(hw);
                     cx.notify();
                 });
             }
@@ -328,6 +333,15 @@ impl TaskManager {
                 this.view = (ev.mode, ev.sort);
                 this.schedule_save(cx);
             }),
+            // the inspector was opened, closed or widened
+            cx.subscribe(&processes, |this, _, ev: &InspectorChanged, cx| {
+                this.inspector = (ev.open, ev.width);
+                this.schedule_save(cx);
+            }),
+            // a device on the inspector's "This PC" card
+            cx.subscribe_in(&processes, window, |this, _, ev: &OpenDevice, window, cx| {
+                this.open_device(ev.0, window, cx);
+            }),
             // moved or resized: the new place is kept, and the rail may change shape
             cx.observe_window_bounds(window, |this, window, cx| {
                 this.window_state = Some(window_state(window));
@@ -396,6 +410,7 @@ impl TaskManager {
             hold: HoldPause::default(),
             window_state: Some(window_state(window)),
             view,
+            inspector,
             save_armed: false,
             _subs: subs,
         };
@@ -502,6 +517,8 @@ impl TaskManager {
             rail_collapsed: self.rail_collapsed,
             view_mode: Some(self.view.0.key().into()),
             sort: Some(SavedSort { key: self.view.1.key.key().into(), desc: self.view.1.desc }),
+            inspector_open: self.inspector.0,
+            inspector_width: Some(self.inspector.1),
         }
     }
 
