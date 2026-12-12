@@ -21,6 +21,7 @@ use super::anim::Busy;
 use super::model::{RowKey, Sort, ViewMode, batch_targets};
 use super::table::{Cause, ProcTable, follow_cursor, sync_selection};
 use super::trend::Metric;
+use crate::empty::{self, Body, Facts};
 use crate::icons::IconCache;
 use crate::inspector::details::DetailCache;
 use crate::inspector::model::{self as card, Content, Describe, Lazy};
@@ -28,6 +29,7 @@ use crate::inspector::view::{self as card_view, Panel};
 use crate::inspector::{self, Drawer};
 use crate::keys::{self, Back, Layers, Step};
 use crate::look::Look;
+use crate::look::palette::Palette;
 use crate::snapshot::{ProcKey, Snapshot};
 use crate::text;
 use crate::win::process::{
@@ -133,6 +135,10 @@ pub struct ProcessesView {
     announced_drawer: (bool, f32),
     /// A copy of the inspector's text waits for this process's details to be read.
     copy_pending: Option<ProcKey>,
+    /// When the view was made: the first snapshot is waited for from then.
+    born: Instant,
+    /// A redraw for the skeleton's or the stall's moment is waiting on a timer.
+    check_armed: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -239,8 +245,18 @@ impl ProcessesView {
             curve_caches: Default::default(),
             announced_drawer: (drawer.open, drawer.width),
             copy_pending: None,
+            born: Instant::now(),
+            check_armed: false,
             _subs: subs,
         }
+    }
+
+    /// The search box emptied, for the "no match" page's button.
+    fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |s, cx| s.set_value("", window, cx));
+        // setting the text from the code sends no change event, so the table is told here
+        self.update_table(cx, |d| d.view.filter.clear());
+        self.focus_search(window, cx);
     }
 
     /// The keyboard goes to the table, so the arrows, Delete and Esc act on it.
@@ -740,6 +756,53 @@ impl Render for ProcessesView {
             })
             .detach();
         }
+        // what the list area says: the table, a skeleton while the first snapshot is on its way, or why there are no rows
+        let waited = self.born.elapsed();
+        let (loaded, row_count, query, animate) = {
+            let d = self.table.read(cx).delegate();
+            (d.snap.is_some(), d.rows.len(), d.view.filter.clone(), d.anim.animate())
+        };
+        let shape = empty::layout(&Facts { loaded, waited, error: None, rows: row_count, query: &query });
+        if !loaded && !self.check_armed && let Some(wait) = empty::next_change(waited) {
+            // one redraw when the skeleton is due, and one when the wait becomes a stall
+            self.check_armed = true;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.check_armed = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        if empty::needs_frames(&shape.body, animate) {
+            window.request_animation_frame();
+        }
+        let pal = self.look.map_or_else(|| Palette::dark(None), |l| l.palette);
+        let list: AnyElement = match shape.body {
+            // tall enough for a load column's total above its name
+            Body::Data => DataTable::new(&self.table).stripe(true).header_row_height(px(44.)).into_any_element(),
+            Body::Blank => div().size_full().into_any_element(),
+            Body::Skeleton => crate::skeleton::rows(&pal, 14, crate::skeleton::phase_now(animate)),
+            Body::Stalled | Body::Failed(_) => {
+                empty::empty_state(&pal, "icons/hourglass.svg", text::not_answered_yet().into(), None)
+            }
+            Body::NoMatch(q) => {
+                let this = cx.entity().downgrade();
+                empty::empty_state(
+                    &pal,
+                    "icons/search-x.svg",
+                    text::no_processes_match(&q),
+                    Some((
+                        text::clear_search().into(),
+                        Box::new(move |_, window, cx| {
+                            let _ = this.update(cx, |this, cx| this.clear_search(window, cx));
+                        }),
+                    )),
+                )
+            }
+            Body::Empty => empty::empty_state(&pal, "icons/search-x.svg", text::no_data().into(), None),
+        };
         // what the inspector shows, made only while it is on screen: a shut drawer does no work
         let drawer_open = self.drawer.open;
         let drawn = (drawer_open || progress > 0.002).then(|| {
@@ -946,8 +1009,7 @@ impl Render for ProcessesView {
                     .on_scroll(cx.listener(|this, _: &ScrollEvent, _, cx| {
                         this.table.update(cx, |t, _| t.delegate_mut().pointer_stirred());
                     }))
-                    // tall enough for a load column's total above its name
-                    .child(DataTable::new(&self.table).stripe(true).header_row_height(px(44.)))
+                    .child(list)
                     .when_some(drawn.flatten(), |el, (look, panel)| {
                         el.child(
                             div()

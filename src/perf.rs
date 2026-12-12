@@ -12,6 +12,7 @@ use gpui_kit::*;
 use crate::app::{Device, TaskManager, device_color, device_label, devices};
 use crate::chart::flow::Drawing;
 use crate::chart::sparkline::{PathCache, Series, Shape, sparkline};
+use crate::empty::{self, Body};
 use crate::format;
 use crate::history::{POINTS, Reading};
 use crate::win::hwinfo::Hardware;
@@ -36,6 +37,10 @@ pub struct PerfState<'a> {
     pub hardware: Option<&'a Hardware>,
     pub snap: Option<&'a Snapshot>,
     pub expanded: Option<Device>,
+    /// How the wait for the first snapshot looks (`empty::layout`): nothing yet, a skeleton, or a stall.
+    pub first_data: Body,
+    /// Where the skeleton's sheen is, `None` with animations off.
+    pub sheen: Option<f32>,
 }
 
 struct Panel {
@@ -274,7 +279,8 @@ fn chart(
         .into_any_element()
 }
 
-fn panel(p: Panel, expanded: bool, drawing: Drawing, look: &Look, cx: &mut Context<TaskManager>) -> AnyElement {
+fn panel(p: Panel, expanded: bool, s: &PerfState, look: &Look, cx: &mut Context<TaskManager>) -> AnyElement {
+    let (drawing, first, sheen) = (s.drawing.clone(), &s.first_data, s.sheen);
     let pal = &look.palette;
     let device = p.device;
     // a missing value is muted, as on the sidebar cards
@@ -288,13 +294,15 @@ fn panel(p: Panel, expanded: bool, drawing: Drawing, look: &Look, cx: &mut Conte
             .h(px(if expanded { 200. } else { 120. }))
             .child(chart(drawing, device, series, p.cache, p.fmt, p.color, pal))
             .into_any_element(),
+        // no minute to draw: still on its way (blocks), or this device has none (and the panel says so)
         None => div()
             .h(px(if expanded { 200. } else { 120. }))
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(pal.text_tertiary)
-            .child(text::no_data())
+            .child(match first {
+                Body::Skeleton => crate::skeleton::plate(pal, sheen),
+                Body::Blank => div().size_full().into_any_element(),
+                Body::Stalled => empty::empty_state(pal, "icons/hourglass.svg", text::not_answered_yet().into(), None),
+                _ => empty::empty_state(pal, "icons/chart-line.svg", text::no_data().into(), None),
+            })
             .into_any_element(),
     };
     v_flex()
@@ -360,7 +368,7 @@ pub fn render(
             div()
                 .p_1()
                 .w(relative(if full { 1.0 } else { 0.5 }))
-                .child(panel(p, open, s.drawing.clone(), look, cx))
+                .child(panel(p, open, &s, look, cx))
                 .into_any_element()
         })
         .collect::<Vec<_>>();

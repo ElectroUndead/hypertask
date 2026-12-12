@@ -16,6 +16,7 @@ use gpui_kit::*;
 use crate::chart::flow::{ChartMode, Drawing, Flow, Frame};
 use crate::chart::sparkline::PathCache;
 use crate::collector;
+use crate::empty::{self, Body, Facts};
 use crate::history::{Histories, Reading};
 use crate::keys::{self, Hold, HoldPause};
 use crate::look::rf_settings::ThemePref;
@@ -216,6 +217,10 @@ pub struct TaskManager {
     palette: Option<Entity<Palette>>,
     palette_ran: bool,
     palette_sub: Option<Subscription>,
+    /// When the window was made: the first snapshot is waited for from then.
+    born: Instant,
+    /// A redraw for the skeleton's or the stall's moment is waiting on a timer.
+    wait_armed: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -423,6 +428,8 @@ impl TaskManager {
             palette: None,
             palette_ran: false,
             palette_sub: None,
+            born: Instant::now(),
+            wait_armed: false,
             _subs: subs,
         };
         // the charts show "—" from the first frame, before any snapshot
@@ -704,6 +711,26 @@ impl TaskManager {
         cx.notify();
     }
 
+    /// How the wait for the first snapshot looks now, for the pages that draw charts: nothing for a moment, then a
+    /// skeleton, then, after ten seconds, an admission that nothing has come. One redraw is asked for at each of the
+    /// two moments and none after.
+    fn first_data(&mut self, cx: &mut Context<Self>) -> Body {
+        let waited = self.born.elapsed();
+        let body = empty::layout(&Facts { loaded: self.last.is_some(), waited, error: None, rows: 1, query: "" }).body;
+        if self.last.is_none() && !self.wait_armed && let Some(wait) = empty::next_change(waited) {
+            self.wait_armed = true;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.wait_armed = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        body
+    }
+
     /// The charts' data from the histories as they stand now; done once per sample.
     fn rebuild_readings(&mut self) {
         let devices = devices(self.last.as_deref());
@@ -788,6 +815,7 @@ impl Render for TaskManager {
         let mode = if motion { self.chart_mode } else { ChartMode::Off };
         // and the table's rows jump to their places instead of sliding
         self.processes.update(cx, |p, cx| p.set_motion(motion, cx));
+        self.services.update(cx, |s, _| s.set_motion(motion));
         let drawing = Drawing {
             slide: if mode == ChartMode::Off { 0.0 } else { self.flow.slide_at(now) },
             snap: mode == ChartMode::PowerSaving,
@@ -816,6 +844,11 @@ impl Render for TaskManager {
         };
         if charts_shown {
             self.drive_flow(mode, now, window, cx);
+        }
+        let first_data = self.first_data(cx);
+        // the skeleton's sheen moves: frames, but only while it is on screen
+        if self.page == Page::Performance && empty::needs_frames(&first_data, motion) {
+            window.request_animation_frame();
         }
         let look = self.look;
         let p = look.palette;
@@ -854,19 +887,14 @@ impl Render for TaskManager {
                     hardware: self.hardware.as_deref(),
                     snap: self.last.as_deref(),
                     expanded: self.expanded,
+                    first_data,
+                    sheen: crate::skeleton::phase_now(motion),
                 },
                 &look,
                 &self.perf_focus.clone(),
                 cx,
             ),
-            other => div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(p.text_secondary)
-                .child(text::not_built_yet(other.label()))
-                .into_any_element(),
+            other => empty::empty_state(&p, other.icon(), text::not_built_yet(other.label()), None),
         };
         let width = f32::from(window.viewport_size().width);
         let rail_mode = rail::mode(width, self.rail_collapsed);

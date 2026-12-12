@@ -93,6 +93,23 @@ What is kept for the next start is in `%LOCALAPPDATA%\HyperTask\state.json` (nex
 screen is dropped), the page, the rail, and the Processes view mode and sort. It is written a moment after a change,
 on a thread of its own, and a missing or damaged file means the defaults.
 
+## Empty, loading and failed lists
+
+A list says what is going on instead of showing a bare table or one grey word (`src/empty.rs`, `src/skeleton.rs`).
+Which of these a page shows is one pure function of facts about it (`empty::layout`), tested without a window:
+
+- Waiting for the first data: nothing for the first 150 ms, so that a read that answers at once never flashes grey
+  blocks, then a skeleton of rows with a faint sheen that crosses them every 1.4 s (still with Animations off), and the
+  Performance panels get a block where the chart will be. After 10 s with nothing the skeleton stops (it is the one
+  thing that draws frames while it waits) and the page says "Windows has not answered yet".
+- A search that matches nothing: "No processes match ..." or "No services match ...", with a Clear search button.
+- A source that fails: the Services list keeps its old rows with a strip above them that says why and has Try again, or,
+  when it has none yet, shows the reason and Try again alone. A service read that has not answered in 8 s says it is
+  slow; the page then goes on waiting for that one read (a hung call is never joined by a second), and recovers by
+  itself when it answers. A failure belongs to its own page: Processes and Performance go on.
+- A device with no counters (a machine without GPU counters) shows "No data" with an icon, and a page that is not
+  built yet shows its icon and a line.
+
 ## Language
 
 The texts are in rustyfiles' format, so its maintainer's translation tools work on them: `t!("key")` in `src/text.rs`,

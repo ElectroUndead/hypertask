@@ -1168,5 +1168,53 @@
   "key": "“{name}” is no longer in the list",
   "tr": "“{name}” is no longer in the list",
   "en": "“{name}” is no longer in the list"
+ },
+ {
+  "id": "32fa044b",
+  "key": "No processes match “{query}”",
+  "tr": "No processes match “{query}”",
+  "en": "No processes match “{query}”"
+ },
+ {
+  "id": "60a5042e",
+  "key": "No services match “{query}”",
+  "tr": "No services match “{query}”",
+  "en": "No services match “{query}”"
+ },
+ {
+  "id": "5a13e946",
+  "key": "Clear search",
+  "tr": "Clear search",
+  "en": "Clear search"
+ },
+ {
+  "id": "afdba312",
+  "key": "No services found",
+  "tr": "No services found",
+  "en": "No services found"
+ },
+ {
+  "id": "213e90fa",
+  "key": "Try again",
+  "tr": "Try again",
+  "en": "Try again"
+ },
+ {
+  "id": "60fb18b0",
+  "key": "Could not read the services: {why}",
+  "tr": "Could not read the services: {why}",
+  "en": "Could not read the services: {why}"
+ },
+ {
+  "id": "d91d1c35",
+  "key": "The service list is slow to answer",
+  "tr": "The service list is slow to answer",
+  "en": "The service list is slow to answer"
+ },
+ {
+  "id": "7d11d120",
+  "key": "Windows has not answered yet",
+  "tr": "Windows has not answered yet",
+  "en": "Windows has not answered yet"
  }
 ]

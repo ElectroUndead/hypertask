@@ -197,4 +197,12 @@ pub const EN: &[(&str, &str)] = &[
     ("Search this page", "Search this page"),
     ("Hold Ctrl", "Hold Ctrl"),
     ("“{name}” is no longer in the list", "“{name}” is no longer in the list"),
+    ("No processes match “{query}”", "No processes match “{query}”"),
+    ("No services match “{query}”", "No services match “{query}”"),
+    ("Clear search", "Clear search"),
+    ("No services found", "No services found"),
+    ("Try again", "Try again"),
+    ("Could not read the services: {why}", "Could not read the services: {why}"),
+    ("The service list is slow to answer", "The service list is slow to answer"),
+    ("Windows has not answered yet", "Windows has not answered yet"),
 ];

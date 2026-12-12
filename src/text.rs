@@ -699,3 +699,29 @@ pub fn hold_ctrl() -> &'static str {
 pub fn gone_from_list(name: &str) -> String {
     fill(t!("“{name}” is no longer in the list"), &[("name", name)])
 }
+
+// Empty, loading and failed lists
+pub fn no_processes_match(query: &str) -> String {
+    fill(t!("No processes match “{query}”"), &[("query", query)])
+}
+pub fn no_services_match(query: &str) -> String {
+    fill(t!("No services match “{query}”"), &[("query", query)])
+}
+pub fn clear_search() -> &'static str {
+    t!("Clear search")
+}
+pub fn no_services() -> &'static str {
+    t!("No services found")
+}
+pub fn try_again() -> &'static str {
+    t!("Try again")
+}
+pub fn services_unreadable(why: &str) -> String {
+    fill(t!("Could not read the services: {why}"), &[("why", why)])
+}
+pub fn services_slow() -> &'static str {
+    t!("The service list is slow to answer")
+}
+pub fn not_answered_yet() -> &'static str {
+    t!("Windows has not answered yet")
+}

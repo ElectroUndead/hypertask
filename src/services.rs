@@ -4,7 +4,11 @@
 
 use std::cmp::Ordering;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use futures::channel::mpsc::{UnboundedSender, unbounded};
+use futures::future::{Either, select};
+use futures::{FutureExt as _, StreamExt as _};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -12,9 +16,9 @@ use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState};
 use gpui_kit::component::{Disableable as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::empty::{self, Body, Facts};
 use crate::keys::{self, Back, Layers, Step};
 use crate::look::Look;
 use crate::look::palette::Palette;
@@ -29,6 +33,9 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("escape", Back, Some(CONTEXT))]);
 }
 const REFRESH: Duration = Duration::from_secs(3);
+/// A read that has not answered by now is said to be slow, on the page: the call may hang for as long as the service
+/// manager does, and the page must not look like it is still loading for ever.
+const READ_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Key {
@@ -198,6 +205,16 @@ pub struct ServicesView {
     /// Refreshing only while the tab is shown: a hidden tab costs nothing.
     shown: bool,
     loaded: bool,
+    /// Why the last read failed, until one succeeds. With a list from before it shows as a strip above it.
+    error: Option<String>,
+    /// Since when the first list has been waited for (from the tab's first showing).
+    waiting_since: Option<Instant>,
+    /// A redraw for the skeleton's or the stall's moment is waiting on a timer.
+    check_armed: bool,
+    /// Animations are on (rustyfiles' setting): the skeleton shimmers.
+    animate: bool,
+    /// Asks the refresh loop to read now instead of at its next turn.
+    retry: UnboundedSender<()>,
     groups: Arc<Mutex<GroupCache>>,
     _subs: Vec<Subscription>,
 }
@@ -244,6 +261,7 @@ impl ServicesView {
         ];
 
         // the refresh loop: reads the list on a thread of its own every few seconds while the tab is shown
+        let (retry, mut retry_rx) = unbounded::<()>();
         cx.spawn(async move |this, cx| {
             loop {
                 let job = match this.update(cx, |this, _| this.shown.then(|| this.groups.clone())) {
@@ -251,22 +269,50 @@ impl ServicesView {
                     Err(_) => break, // the view is gone
                 };
                 if let Some(groups) = job {
-                    let read = crate::blocking::run("hypertask-services", move || {
+                    let read = Box::pin(crate::blocking::run("hypertask-services", move || {
                         let mut g = groups.lock().unwrap_or_else(|e| e.into_inner());
                         crate::win::services::list(&mut g)
-                    });
-                    match read.await {
-                        Some(Ok(list)) => {
-                            let _ = this.update(cx, |this, cx| {
-                                this.loaded = true;
-                                this.update_table(cx, move |d| d.all = list);
-                            });
+                    }));
+                    let answer = match select(read, cx.background_executor().timer(READ_TIMEOUT)).await {
+                        Either::Left((answer, _)) => answer,
+                        Either::Right((_, read)) => {
+                            // no answer yet: the page says so, and this loop keeps waiting for the one read, so a
+                            // hung call is never joined by a second one; it recovers by itself when it answers
+                            let slow = this.update(cx, |this, cx| this.fail(text::services_slow().into(), cx));
+                            if slow.is_err() {
+                                break;
+                            }
+                            read.await
                         }
-                        Some(Err(e)) => log::warn!("reading the services failed: {e}"),
-                        None => {}
+                    };
+                    let alive = this.update(cx, |this, cx| match answer {
+                        Some(Ok(list)) => {
+                            this.loaded = true;
+                            this.error = None;
+                            this.update_table(cx, move |d| d.all = list);
+                        }
+                        Some(Err(e)) => {
+                            log::warn!("reading the services failed: {e}");
+                            this.fail(text::services_unreadable(&e.to_string()), cx);
+                        }
+                        None => this.fail(text::services_unreadable(text::not_answered_yet()), cx),
+                    });
+                    if alive.is_err() {
+                        break;
                     }
                 }
-                cx.background_executor().timer(REFRESH).await;
+                // the next turn comes after a pause, or at once when the page's retry button asks
+                let pause = cx.background_executor().timer(REFRESH).fuse();
+                let asked = retry_rx.next().fuse();
+                futures::pin_mut!(pause, asked);
+                futures::select! {
+                    _ = pause => {}
+                    asked = asked => {
+                        if asked.is_none() {
+                            break; // the view, which holds the sender, is gone
+                        }
+                    }
+                }
             }
         })
         .detach();
@@ -278,6 +324,11 @@ impl ServicesView {
             elevated,
             shown: false,
             loaded: false,
+            error: None,
+            waiting_since: None,
+            check_armed: false,
+            animate: true,
+            retry,
             groups: Arc::new(Mutex::new(GroupCache::default())),
             _subs: subs,
         }
@@ -318,7 +369,37 @@ impl ServicesView {
     /// The tab was opened or left.
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         self.shown = shown;
+        if shown && !self.loaded && self.waiting_since.is_none() {
+            self.waiting_since = Some(Instant::now());
+        }
         cx.notify();
+    }
+
+    /// Rustyfiles' Animations setting: without it the skeleton is still.
+    pub fn set_motion(&mut self, on: bool) {
+        self.animate = on;
+    }
+
+    /// The read failed or is slow: the page says why. Nothing else changes, so the list from before stays.
+    fn fail(&mut self, why: String, cx: &mut Context<Self>) {
+        if self.error.as_deref() != Some(why.as_str()) {
+            self.error = Some(why);
+            cx.notify();
+        }
+    }
+
+    /// The retry button: read the list now.
+    fn try_again(&mut self, cx: &mut Context<Self>) {
+        let _ = self.retry.unbounded_send(());
+        cx.notify();
+    }
+
+    /// The search box emptied, for the "no match" page's button.
+    fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |s, cx| s.set_value("", window, cx));
+        // setting the text from the code sends no change event, so the table is told here
+        self.update_table(cx, |d| d.filter.clear());
+        self.focus_search(window, cx);
     }
 
     pub fn set_look(&mut self, look: &Look, cx: &mut Context<Self>) {
@@ -427,9 +508,65 @@ impl ServicesView {
 }
 
 impl Render for ServicesView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = self.selected(cx);
         let state = selected.as_ref().map(|s| s.state);
+        // what the list area says: the rows, a skeleton while the first read is on its way, or why there are none
+        let waited = self.waiting_since.map_or(Duration::ZERO, |t| t.elapsed());
+        let (rows, query) = {
+            let d = self.table.read(cx).delegate();
+            (d.rows.len(), d.filter.clone())
+        };
+        let shape = empty::layout(&Facts { loaded: self.loaded, waited, error: self.error.as_deref(), rows, query: &query });
+        if !self.loaded && !self.check_armed && let Some(wait) = empty::next_change(waited) {
+            // one redraw when the skeleton is due, and one when the wait becomes a stall
+            self.check_armed = true;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.check_armed = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        if empty::needs_frames(&shape.body, self.animate) {
+            window.request_animation_frame();
+        }
+        let p = self.table.read(cx).delegate().palette;
+        let this = cx.entity().downgrade();
+        let retry = move || -> empty::Handler {
+            let this = this.clone();
+            Box::new(move |_, _, cx| {
+                let _ = this.update(cx, |this, cx| this.try_again(cx));
+            })
+        };
+        let list: AnyElement = match shape.body {
+            Body::Data => v_flex()
+                .size_full()
+                .children(shape.strip.map(|why| empty::error_strip(&p, why, Some((text::try_again().into(), retry())))))
+                .child(div().flex_1().min_h_0().child(DataTable::new(&self.table).stripe(true)))
+                .into_any_element(),
+            Body::Blank => div().size_full().into_any_element(),
+            Body::Skeleton => crate::skeleton::rows(&p, 14, crate::skeleton::phase_now(self.animate)),
+            Body::Failed(why) => empty::empty_state(&p, "icons/server-off.svg", why, Some((text::try_again().into(), retry()))),
+            Body::Stalled => empty::empty_state(&p, "icons/hourglass.svg", text::not_answered_yet().into(), Some((text::try_again().into(), retry()))),
+            Body::NoMatch(q) => {
+                let this = cx.entity().downgrade();
+                empty::empty_state(
+                    &p,
+                    "icons/search-x.svg",
+                    text::no_services_match(&q),
+                    Some((
+                        text::clear_search().into(),
+                        Box::new(move |_, window, cx| {
+                            let _ = this.update(cx, |this, cx| this.clear_search(window, cx));
+                        }),
+                    )),
+                )
+            }
+            Body::Empty => empty::empty_state(&p, "icons/server-off.svg", text::no_services().into(), None),
+        };
         v_flex()
             .id("services")
             .key_context(CONTEXT)
@@ -486,13 +623,7 @@ impl Render for ServicesView {
                             .on_click(cx.listener(|this, _, w, cx| this.start(&StartService, w, cx))),
                     ),
             )
-            .child(div().flex_1().min_h_0().map(|el| {
-                if self.loaded {
-                    el.child(DataTable::new(&self.table).stripe(true))
-                } else {
-                    el.flex().items_center().justify_center().child(text::collecting())
-                }
-            }))
+            .child(div().flex_1().min_h_0().child(list))
     }
 }
 
