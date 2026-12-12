@@ -4,6 +4,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,14 @@ const WAKE_POLL: Duration = Duration::from_secs(1);
 /// The window does not exist yet when the collector starts: it counts as shown for this long, so the first
 /// snapshots are not held back by the window's own start-up.
 const STARTUP_GRACE: Duration = Duration::from_secs(5);
+
+/// The collector is in its Sleep tier: no snapshots come on purpose. The window's stale-data check reads this so a
+/// minimized window is not redrawn every second to warn about numbers nobody is waiting for.
+static ASLEEP: AtomicBool = AtomicBool::new(false);
+
+pub fn asleep() -> bool {
+    ASLEEP.load(Ordering::Relaxed)
+}
 
 /// How hard the collector works.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,6 +121,7 @@ pub fn spawn() -> mpsc::Receiver<Arc<Snapshot>> {
             loop {
                 let started = Instant::now();
                 let step = pacer.step(appinfo::own_window_shown(), state.background_need, started);
+                ASLEEP.store(matches!(step, Step::Wait(_)) && pacer.slept, Ordering::Relaxed);
                 let publish = match step {
                     Step::Wait(d) => {
                         thread::sleep(d);

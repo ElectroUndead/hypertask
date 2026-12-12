@@ -277,11 +277,22 @@ impl TaskManager {
         // A stalled collector sends nothing, so nothing would redraw: tick once a second, but redraw only while the
         // data is stale (the warning counts the seconds). Fresh data redraws on its own when a snapshot arrives.
         cx.spawn(async move |this, cx| {
+            // seconds left after a sleep ended: the first fresh snapshot is a pass or two away, and the warning
+            // would flash on a window that was just brought back
+            let mut grace = 0u8;
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
+                // a sleeping collector (window hidden, nothing wants numbers) sends nothing on purpose
+                if collector::asleep() {
+                    grace = 3;
+                } else {
+                    grace = grace.saturating_sub(1);
+                }
+                let quiet = grace > 0;
                 let alive = this.update(cx, |this, cx| {
                     // a paused window holds its last snapshot on purpose: that is not a stall
-                    if !this.paused
+                    if !quiet
+                        && !this.paused
                         && this
                             .last
                             .as_ref()
