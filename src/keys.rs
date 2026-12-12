@@ -138,10 +138,17 @@ pub struct HoldPause {
     /// Since when Ctrl has been down, without a key pressed meanwhile.
     since: Option<Instant>,
     paused: bool,
+    /// Ctrl is known to be down: another modifier pressed meanwhile reports control=true again, and that is not a
+    /// new press.
+    down: bool,
 }
 
 impl HoldPause {
     pub fn ctrl_changed(&mut self, down: bool, now: Instant) -> Hold {
+        let was_down = std::mem::replace(&mut self.down, down);
+        if down && was_down {
+            return Hold::Idle;
+        }
         match (down, self.since.is_some(), self.paused) {
             (true, false, false) => {
                 self.since = Some(now);
@@ -180,6 +187,7 @@ impl HoldPause {
     /// were paused by the hold and should follow again.
     pub fn lost_focus(&mut self) -> bool {
         self.since = None;
+        self.down = false;
         std::mem::take(&mut self.paused)
     }
 }
@@ -262,6 +270,19 @@ mod tests {
         assert_eq!(h.ctrl_changed(true, t0 + HOLD * 3), Hold::Idle, "a repeated Ctrl-down changes nothing");
         assert_eq!(h.ctrl_changed(false, t0 + HOLD * 4), Hold::Resume);
         assert_eq!(h.ctrl_changed(false, t0 + HOLD * 5), Hold::Idle);
+    }
+
+    #[test]
+    fn another_modifier_with_ctrl_still_down_is_not_a_new_hold() {
+        let t0 = Instant::now();
+        let mut h = HoldPause::default();
+        assert_eq!(h.ctrl_changed(true, t0), Hold::Wait);
+        h.key_pressed(); // Ctrl+1
+        // Shift goes down: the event still says control=true
+        assert_eq!(h.ctrl_changed(true, t0 + HOLD / 2), Hold::Idle);
+        assert!(!h.due(t0 + HOLD * 3), "a shortcut chain never pauses");
+        assert_eq!(h.ctrl_changed(false, t0 + HOLD * 4), Hold::Idle);
+        assert_eq!(h.ctrl_changed(true, t0 + HOLD * 5), Hold::Wait, "a fresh press holds again");
     }
 
     #[test]
