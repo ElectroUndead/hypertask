@@ -99,8 +99,9 @@ pub fn terminate(target: ProcKey) -> Result<(), KillError> {
 fn check_identity(h: &Handle, target: ProcKey) -> Result<(), KillError> {
     unsafe {
         let (mut created, mut exited, mut kernel, mut user) = Default::default();
-        if GetProcessTimes(h.0, &mut created, &mut exited, &mut kernel, &mut user).is_ok()
-            && filetime_ticks(created) != target.start_time
+        // a failed read cannot show that the PID is still the same process, so it counts as reused
+        if GetProcessTimes(h.0, &mut created, &mut exited, &mut kernel, &mut user).is_err()
+            || filetime_ticks(created) != target.start_time
         {
             return Err(KillError::Reused);
         }
@@ -302,8 +303,8 @@ pub fn read_details(target: ProcKey) -> Result<Details, KillError> {
     let h = open_with(target.pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
     unsafe {
         let (mut created, mut exited, mut kernel, mut user) = Default::default();
-        if GetProcessTimes(h.0, &mut created, &mut exited, &mut kernel, &mut user).is_ok()
-            && filetime_ticks(created) != target.start_time
+        if GetProcessTimes(h.0, &mut created, &mut exited, &mut kernel, &mut user).is_err()
+            || filetime_ticks(created) != target.start_time
         {
             return Err(KillError::Reused);
         }
