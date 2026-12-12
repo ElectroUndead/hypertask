@@ -331,7 +331,17 @@ impl TaskManager {
             // the last word on the way out: what the debounce hadn't written yet
             cx.on_release(|this, _| {
                 if let Some(path) = state::path() {
-                    let _ = state::save(&this.current_state(), &path);
+                    // the write runs on its own thread and the exit waits only a moment for it: a slow or
+                    // network profile folder must not hold the window's closing
+                    let state = this.current_state();
+                    let (done, wait) = std::sync::mpsc::channel();
+                    let started = std::thread::Builder::new().name("hypertask-state-exit".into()).spawn(move || {
+                        let _ = state::save(&state, &path);
+                        let _ = done.send(());
+                    });
+                    if started.is_ok() {
+                        let _ = wait.recv_timeout(Duration::from_millis(400));
+                    }
                 }
             }),
         ];
