@@ -54,11 +54,34 @@ pub enum SortKey {
     Io,
     Gpu,
     Net,
+    Threads,
+    Handles,
+    Commit,
+    PageFile,
+    PageFaults,
+    DiskRead,
+    DiskWrite,
+    Priority,
 }
 
 impl SortKey {
-    const ALL: [SortKey; 7] =
-        [SortKey::Name, SortKey::Pid, SortKey::Cpu, SortKey::Memory, SortKey::Io, SortKey::Gpu, SortKey::Net];
+    const ALL: [SortKey; 15] = [
+        SortKey::Name,
+        SortKey::Pid,
+        SortKey::Cpu,
+        SortKey::Memory,
+        SortKey::Io,
+        SortKey::Gpu,
+        SortKey::Net,
+        SortKey::Threads,
+        SortKey::Handles,
+        SortKey::Commit,
+        SortKey::PageFile,
+        SortKey::PageFaults,
+        SortKey::DiskRead,
+        SortKey::DiskWrite,
+        SortKey::Priority,
+    ];
 
     /// The name the saved state uses.
     pub fn key(self) -> &'static str {
@@ -70,6 +93,14 @@ impl SortKey {
             SortKey::Io => "io",
             SortKey::Gpu => "gpu",
             SortKey::Net => "net",
+            SortKey::Threads => "threads",
+            SortKey::Handles => "handles",
+            SortKey::Commit => "commit",
+            SortKey::PageFile => "pagefile",
+            SortKey::PageFaults => "faults",
+            SortKey::DiskRead => "read",
+            SortKey::DiskWrite => "write",
+            SortKey::Priority => "priority",
         }
     }
 
@@ -103,6 +134,37 @@ pub enum RowKey {
     Section(Kind),
 }
 
+/// The counters of the optional columns (the column picker): for a group, its processes added up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Extra {
+    pub threads: u64,
+    pub handles: u64,
+    pub page_faults: u64,
+    /// Private bytes.
+    pub commit: u64,
+    pub pagefile: u64,
+    pub read_bps: u64,
+    pub write_bps: u64,
+}
+
+impl Extra {
+    fn of(p: &ProcInfo) -> Self {
+        Self::sum([p])
+    }
+
+    fn sum<'a>(members: impl IntoIterator<Item = &'a ProcInfo>) -> Self {
+        members.into_iter().fold(Self::default(), |a, p| Self {
+            threads: a.threads + u64::from(p.threads),
+            handles: a.handles + u64::from(p.handles),
+            page_faults: a.page_faults.saturating_add(p.page_faults),
+            commit: a.commit.saturating_add(p.private_bytes),
+            pagefile: a.pagefile.saturating_add(p.pagefile_bytes),
+            read_bps: a.read_bps.saturating_add(p.io_read_bps),
+            write_bps: a.write_bps.saturating_add(p.io_write_bps),
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Row {
     pub key: RowKey,
@@ -122,6 +184,8 @@ pub struct Row {
     pub efficiency: bool,
     /// The priority class; for a group the one all its processes share, else `None` (as for real-time).
     pub priority: Option<Priority>,
+    /// What the optional columns show.
+    pub extra: Extra,
     pub depth: u16,
     /// The row can be expanded (it has children / members).
     pub expandable: bool,
@@ -165,6 +229,10 @@ fn display_name(p: &ProcInfo) -> String {
     p.description.as_deref().map_or_else(|| p.name.clone(), str::to_string)
 }
 
+fn priority_rank(p: Option<Priority>) -> Option<usize> {
+    p.and_then(|p| Priority::ALL.iter().position(|x| *x == p))
+}
+
 fn cmp_f32(a: f32, b: f32) -> Ordering {
     a.partial_cmp(&b).unwrap_or(Ordering::Equal)
 }
@@ -181,6 +249,15 @@ fn cmp_rows(a: &Row, b: &Row, sort: Sort) -> Ordering {
         SortKey::Io => a.io_bps.cmp(&b.io_bps),
         SortKey::Gpu => cmp_f32(a.gpu, b.gpu),
         SortKey::Net => a.net_bps.cmp(&b.net_bps),
+        SortKey::Threads => a.extra.threads.cmp(&b.extra.threads),
+        SortKey::Handles => a.extra.handles.cmp(&b.extra.handles),
+        SortKey::Commit => a.extra.commit.cmp(&b.extra.commit),
+        SortKey::PageFile => a.extra.pagefile.cmp(&b.extra.pagefile),
+        SortKey::PageFaults => a.extra.page_faults.cmp(&b.extra.page_faults),
+        SortKey::DiskRead => a.extra.read_bps.cmp(&b.extra.read_bps),
+        SortKey::DiskWrite => a.extra.write_bps.cmp(&b.extra.write_bps),
+        // lowest class first; a group whose processes differ (or real-time) comes before all of them
+        SortKey::Priority => priority_rank(a.priority).cmp(&priority_rank(b.priority)),
     };
     let primary = if sort.desc {
         primary.reverse()
@@ -217,6 +294,7 @@ fn proc_row(p: &ProcInfo, depth: u16) -> Row {
         net_bps: p.net_bps,
         efficiency: p.efficiency,
         priority: Priority::from_base(p.base_priority),
+        extra: Extra::of(p),
         depth,
         expandable: false,
         expanded: false,
@@ -382,6 +460,7 @@ fn build_types(snap: &Snapshot, view: &ViewState) -> Vec<Row> {
                 net_bps: members.iter().map(|p| p.net_bps).sum(),
                 efficiency: members.iter().all(|p| p.efficiency),
                 priority: common_priority(&members),
+                extra: Extra::sum(members.iter().copied()),
                 depth: 0,
                 expandable: true,
                 expanded: !view.filter.is_empty() || view.expanded_apps.contains(&key),
@@ -411,6 +490,7 @@ fn build_types(snap: &Snapshot, view: &ViewState) -> Vec<Row> {
             net_bps: None,
             efficiency: false,
             priority: None,
+            extra: Extra::default(),
             depth: 0,
             expandable: false,
             expanded: false,
@@ -732,6 +812,36 @@ mod tests {
             },
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn an_optional_column_sorts_by_its_own_counter_and_a_group_adds_its_processes_up() {
+        let mut s = sample();
+        // chrome.exe, two processes (3 and 4): their threads and handles add up in the program's row
+        s.procs[2].threads = 10;
+        s.procs[3].threads = 5;
+        s.procs[2].handles = 100;
+        s.procs[3].handles = 1;
+        s.procs[0].threads = 40;
+        let by = |key| ViewState { mode: ViewMode::List, sort: Sort { key, desc: true }, ..Default::default() };
+        let rows = build_rows(&s, &by(SortKey::Threads));
+        assert_eq!(rows[0].pid, Some(1), "most threads first");
+        assert_eq!(rows[1].pid, Some(3));
+        let types = ViewState { mode: ViewMode::Types, ..by(SortKey::Handles) };
+        let rows = build_rows(&s, &types);
+        let chrome = rows.iter().find(|r| r.name == "chrome.exe" && r.members == 2).expect("the group");
+        assert_eq!((chrome.extra.threads, chrome.extra.handles), (15, 101));
+    }
+
+    #[test]
+    fn priority_sorts_by_class_and_a_mixed_group_comes_first() {
+        let mut s = sample();
+        s.procs[1].base_priority = 13; // high
+        s.procs[4].base_priority = 4; // idle
+        let by = |desc| ViewState { mode: ViewMode::List, sort: Sort { key: SortKey::Priority, desc }, ..Default::default() };
+        let rows = build_rows(&s, &by(true));
+        assert_eq!(rows[0].pid, Some(2), "high first when heaviest is first");
+        assert_eq!(rows.last().and_then(|r| r.pid), Some(5), "idle last");
     }
 
     #[test]

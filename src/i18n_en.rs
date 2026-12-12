@@ -205,4 +205,9 @@ pub const EN: &[(&str, &str)] = &[
     ("Could not read the services: {why}", "Could not read the services: {why}"),
     ("The service list is slow to answer", "The service list is slow to answer"),
     ("Windows has not answered yet", "Windows has not answered yet"),
+    ("Commit", "Commit"),
+    ("Disk read", "Disk read"),
+    ("Disk write", "Disk write"),
+    ("Columns", "Columns"),
+    ("Reset columns", "Reset columns"),
 ];

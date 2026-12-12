@@ -1216,5 +1216,35 @@
   "key": "Windows has not answered yet",
   "tr": "Windows has not answered yet",
   "en": "Windows has not answered yet"
+ },
+ {
+  "id": "7960de1c",
+  "key": "Commit",
+  "tr": "Commit",
+  "en": "Commit"
+ },
+ {
+  "id": "8d635a20",
+  "key": "Disk read",
+  "tr": "Disk read",
+  "en": "Disk read"
+ },
+ {
+  "id": "3227741b",
+  "key": "Disk write",
+  "tr": "Disk write",
+  "en": "Disk write"
+ },
+ {
+  "id": "ea156fdc",
+  "key": "Columns",
+  "tr": "Columns",
+  "en": "Columns"
+ },
+ {
+  "id": "a59f79fb",
+  "key": "Reset columns",
+  "tr": "Reset columns",
+  "en": "Reset columns"
  }
 ]

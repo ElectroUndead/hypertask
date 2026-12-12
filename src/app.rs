@@ -26,6 +26,7 @@ use crate::motion::spring::{Motion, Spring};
 use crate::palette::search::{Index, ProcAction, Run, ServiceAction};
 use crate::palette::{Palette, PaletteEvent};
 use crate::perf::{self, PerfState};
+use crate::procs::columns::ColumnSet;
 use crate::procs::model::{Sort, SortKey, ViewMode};
 use crate::procs::strip::{self, Click, Hot, StripMode, StripState, Tile};
 use crate::procs::view::{Efficiency, InspectorChanged, OpenDevice, OpenLocation, ProcessesView, SearchOnline, ViewChanged};
@@ -208,6 +209,8 @@ pub struct TaskManager {
     /// What is kept for the next start: the window as last seen, and the Processes view as last announced.
     window_state: Option<SavedWindow>,
     view: (ViewMode, Sort),
+    /// The Processes table's columns, as last announced.
+    columns: ColumnSet,
     /// The inspector drawer as last announced: open, and its width.
     inspector: (bool, f32),
     /// A write of the state is waiting out `SAVE_DELAY`.
@@ -260,7 +263,8 @@ impl TaskManager {
         );
         let elevated = crate::win::shell::is_elevated();
         let inspector = (saved.inspector_open, saved.inspector_width.unwrap_or(crate::inspector::DEFAULT_WIDTH));
-        let processes = cx.new(|cx| ProcessesView::new(elevated, view, inspector, window, cx));
+        let columns = saved.columns.as_ref().map_or_else(ColumnSet::default, |k| ColumnSet::from_keys(k.iter().map(String::as_str)));
+        let processes = cx.new(|cx| ProcessesView::new(elevated, view, columns.clone(), inspector, window, cx));
         processes.update(cx, |p, cx| p.set_look(&look, cx));
         let services = cx.new(|cx| crate::services::ServicesView::new(elevated, window, cx));
         services.update(cx, |s, cx| s.set_look(&look, cx));
@@ -344,6 +348,7 @@ impl TaskManager {
             // the Processes view's mode or sort changed
             cx.subscribe(&processes, |this, _, ev: &ViewChanged, cx| {
                 this.view = (ev.mode, ev.sort);
+                this.columns = ev.columns.clone();
                 this.schedule_save(cx);
             }),
             // the inspector was opened, closed or widened
@@ -423,6 +428,7 @@ impl TaskManager {
             hold: HoldPause::default(),
             window_state: Some(window_state(window)),
             view,
+            columns,
             inspector,
             save_armed: false,
             palette: None,
@@ -646,6 +652,7 @@ impl TaskManager {
             sort: Some(SavedSort { key: self.view.1.key.key().into(), desc: self.view.1.desc }),
             inspector_open: self.inspector.0,
             inspector_width: Some(self.inspector.1),
+            columns: Some(self.columns.keys().into_iter().map(String::from).collect()),
         }
     }
 

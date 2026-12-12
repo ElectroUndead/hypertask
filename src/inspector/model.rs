@@ -564,6 +564,7 @@ mod tests {
             net_bps: p.net_bps,
             efficiency: false,
             priority: None,
+            extra: Default::default(),
             depth: 0,
             expandable: false,
             expanded: false,

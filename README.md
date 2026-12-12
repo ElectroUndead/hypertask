@@ -90,7 +90,7 @@ steps, the shortcut sheet on "?", the first-run tips.
 
 What is kept for the next start is in `%LOCALAPPDATA%\HyperTask\state.json` (next to rustyfiles' settings, as
 `hypertask-state.json`, when `RUSTYFILES_CONFIG_DIR` is set): the window's place and size (a place no longer on any
-screen is dropped), the page, the rail, and the Processes view mode and sort. It is written a moment after a change,
+screen is dropped), the page, the rail, the Processes view mode, sort and columns. It is written a moment after a change,
 on a thread of its own, and a missing or damaged file means the defaults.
 
 ## Empty, loading and failed lists
@@ -152,6 +152,13 @@ waits for the old window to close instead of handing the start back to it.
   towards red (full at CPU 25 %, memory 15 % of RAM, I/O 20 MB/s). The number keeps the text colour. The CPU, memory
   and I/O headers carry the machine's total above the name.
 - Search by name or PID prefix.
+- The Columns button in the toolbar lists the columns with a tick on those shown: the seven Task Manager has (Name,
+  PID, CPU, Memory, I/O, GPU, Network) and eight optional ones from the snapshot (Threads, Handles, Commit, Page file,
+  Page faults, Disk read, Disk write, Priority; a program's row adds its processes up, and Priority shows "—" where they
+  differ). A column turned on comes last, and a header dragged to another place moves it; the name stays first. Reset
+  columns gives the seven back. The set and its order are kept (`procs/columns.rs`; a file with names it doesn't know,
+  or none at all, falls back, so an older or newer file never breaks the table). A sort by a column that is turned off
+  goes back to the name, so the arrow in the header always says how the rows are ordered. Every column sorts.
 - The Now strip above the table: CPU, memory, disk, network and GPU as five tiles, each with its figure, a line of what
   it means (the processor's speed, memory used of the total, ...), its last minute flowing behind the text and the top
   of its scale in the corner. A click sorts the table by the tile's column (the disk by I/O); a second click, or the

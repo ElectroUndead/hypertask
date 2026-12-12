@@ -51,6 +51,8 @@ pub struct State {
     /// The inspector drawer is open, and how wide the user made it (`None`: the usual width).
     pub inspector_open: bool,
     pub inspector_width: Option<f32>,
+    /// The Processes table's columns by their saved names, in order (`procs::columns`).
+    pub columns: Option<Vec<String>>,
 }
 
 impl State {
@@ -77,6 +79,7 @@ impl State {
             sort: field(map, "sort"),
             inspector_open: field(map, "inspector_open"),
             inspector_width: field(map, "inspector_width"),
+            columns: field(map, "columns"),
         }
     }
 
@@ -158,8 +161,27 @@ mod tests {
             sort: Some(SavedSort { key: "cpu".into(), desc: true }),
             inspector_open: true,
             inspector_width: Some(412.5),
+            columns: Some(vec!["name".into(), "cpu".into(), "threads".into()]),
         };
         assert_eq!(State::parse(&s.to_json()), s);
+    }
+
+    #[test]
+    fn the_columns_survive_through_the_column_set_and_a_wrong_list_costs_only_itself() {
+        use crate::procs::columns::{Col, ColumnSet};
+        let set = ColumnSet::default().toggled(Col::Handles).toggled(Col::Pid).moved(2, 1);
+        let s = State { columns: Some(set.keys().into_iter().map(String::from).collect()), ..State::default() };
+        let back = State::parse(&s.to_json());
+        let read = ColumnSet::from_keys(back.columns.as_ref().unwrap().iter().map(String::as_str));
+        assert_eq!(read, set, "the same columns in the same order");
+        // a list of the wrong type is no list; the other fields stay
+        let bad = State::parse(r#"{"columns": "cpu", "page": "services"}"#);
+        assert_eq!(bad.columns, None);
+        assert_eq!(bad.page.as_deref(), Some("services"));
+        let mixed = State::parse(r#"{"columns": [1, 2]}"#);
+        assert_eq!(mixed.columns, None);
+        // an absent list gives the default columns
+        assert!(ColumnSet::from_keys(State::default().columns.iter().flatten().map(String::as_str)).is_default());
     }
 
     #[test]

@@ -13,6 +13,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::anim::{self, Animator, QUICK, REORDER};
+use super::columns::{Col, ColumnSet};
 use super::heat;
 use super::model::{Row, RowKey, Sort, SortKey, ViewMode, ViewState, build_rows};
 use super::select::Selection;
@@ -28,67 +29,8 @@ use crate::text;
 
 /// The table's own cell padding at its size (gpui-component's `Size::Medium`), kept inside the filled load cells.
 const CELL_PAD: Pixels = px(8.);
-const HEAT_COLUMNS_START: usize = 2;
 /// The width of a cell's little chart.
 const SPARK_W: f32 = 30.;
-
-/// CPU, memory, I/O, GPU and network: the columns whose cells are filled by load.
-fn is_heat_column(col_ix: usize) -> bool {
-    (HEAT_COLUMNS_START..=6).contains(&col_ix)
-}
-
-struct ColumnDef {
-    key: &'static str,
-    title: fn() -> &'static str,
-    width: f32,
-    sort: Option<SortKey>,
-}
-
-const COLUMNS: [ColumnDef; 7] = [
-    ColumnDef {
-        key: "name",
-        title: text::col_name,
-        width: 300.0,
-        sort: Some(SortKey::Name),
-    },
-    ColumnDef {
-        key: "pid",
-        title: text::col_pid,
-        width: 80.0,
-        sort: Some(SortKey::Pid),
-    },
-    ColumnDef {
-        key: "cpu",
-        title: text::col_cpu,
-        // room for the chart that sits beside the number
-        width: 110.0,
-        sort: Some(SortKey::Cpu),
-    },
-    ColumnDef {
-        key: "mem",
-        title: text::col_memory,
-        width: 130.0,
-        sort: Some(SortKey::Memory),
-    },
-    ColumnDef {
-        key: "io",
-        title: text::col_io,
-        width: 110.0,
-        sort: Some(SortKey::Io),
-    },
-    ColumnDef {
-        key: "gpu",
-        title: text::col_gpu,
-        width: 90.0,
-        sort: Some(SortKey::Gpu),
-    },
-    ColumnDef {
-        key: "net",
-        title: text::col_network,
-        width: 100.0,
-        sort: Some(SortKey::Net),
-    },
-];
 
 /// Why the rows are being built again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +71,8 @@ pub struct ProcTable {
     /// The selected rows by identity, so they stay selected while rows move between refreshes. The table's own single
     /// selected row follows the selection's cursor (`sync_selection`).
     pub selection: Selection,
+    /// The columns shown, in order (the column picker).
+    pub columns: ColumnSet,
     pub icons: IconCache,
     /// Half a minute of every process's CPU and memory, for the charts in the cells.
     trends: Trends,
@@ -159,6 +103,7 @@ impl ProcTable {
             view: ViewState { mode: ViewMode::Types, ..ViewState::default() },
             rows: Vec::new(),
             selection: Selection::default(),
+            columns: ColumnSet::default(),
             icons,
             trends: Trends::default(),
             sparks: [HashMap::new(), HashMap::new()],
@@ -400,29 +345,45 @@ impl ProcTable {
         self.rebuild();
     }
 
+    /// The column at a place in the table.
+    fn col(&self, col_ix: usize) -> Col {
+        self.columns.cols().get(col_ix).copied().unwrap_or(Col::Name)
+    }
+
+    /// The columns the picker chose. A sort by a column that is no longer shown goes back to the name, so the order on
+    /// screen is always one the header says.
+    pub fn set_columns(&mut self, columns: ColumnSet) {
+        self.columns = columns;
+        let sorted_by_hidden = !Col::ALL.iter().any(|c| self.columns.contains(*c) && c.sort() == self.view.sort.key);
+        if sorted_by_hidden {
+            self.view.sort = Sort::default();
+            self.refresh(Cause::Sort);
+        }
+    }
+
     /// How much of a load column's fill a row gets, 0..=1 (`heat`); 0 for the other columns.
-    fn heat(&self, r: &Row, col_ix: usize) -> f32 {
+    fn heat(&self, r: &Row, c: Col) -> f32 {
         let mem_total = self.snap.as_ref().map_or(0, |s| s.mem_total);
-        match col_ix {
-            2 => heat::cpu(r.cpu),
-            3 => heat::memory(r.memory, mem_total),
-            4 => heat::io(r.io_bps),
-            5 => heat::gpu(r.gpu),
-            6 => r.net_bps.map_or(0.0, heat::net),
+        match c {
+            Col::Cpu => heat::cpu(r.cpu),
+            Col::Memory => heat::memory(r.memory, mem_total),
+            Col::Io => heat::io(r.io_bps),
+            Col::Gpu => heat::gpu(r.gpu),
+            Col::Net => r.net_bps.map_or(0.0, heat::net),
             _ => 0.0,
         }
     }
 
     /// The machine's total over a load column, shown above its name as in Windows' Task Manager: "46%" over "CPU".
-    fn column_total(&self, col_ix: usize) -> Option<String> {
+    fn column_total(&self, c: Col) -> Option<String> {
         let s = self.snap.as_ref()?;
-        match col_ix {
-            2 => Some(format::percent(s.cpu_total)),
-            3 if s.mem_total > 0 => Some(format::percent((s.mem_used as f64 / s.mem_total as f64 * 100.0) as f32)),
-            4 => Some(format::rate(s.procs.iter().map(|p| p.io_bps).sum())),
-            5 => s.devices.gpu.map(format::percent),
+        match c {
+            Col::Cpu => Some(format::percent(s.cpu_total)),
+            Col::Memory if s.mem_total > 0 => Some(format::percent((s.mem_used as f64 / s.mem_total as f64 * 100.0) as f32)),
+            Col::Io => Some(format::rate(s.procs.iter().map(|p| p.io_bps).sum())),
+            Col::Gpu => s.devices.gpu.map(format::percent),
             // the whole machine's traffic, from the adapters' counters: known even unelevated
-            6 => s
+            Col::Net => s
                 .devices
                 .net_rx_bps
                 .zip(s.devices.net_tx_bps)
@@ -432,13 +393,13 @@ impl ProcTable {
     }
 
     /// The chart for a row's CPU or memory cell, built once per snapshot.
-    fn spark(&mut self, row_ix: usize, col_ix: usize) -> Option<Arc<Series>> {
+    fn spark(&mut self, row_ix: usize, c: Col) -> Option<Arc<Series>> {
         if !self.sparklines {
             return None;
         }
-        let (metric, slot) = match col_ix {
-            2 => (Metric::Cpu, 0),
-            3 => (Metric::Memory, 1),
+        let (metric, slot) = match c {
+            Col::Cpu => (Metric::Cpu, 0),
+            Col::Memory => (Metric::Memory, 1),
             _ => return None,
         };
         let key = &self.rows.get(row_ix)?.key;
@@ -469,20 +430,30 @@ impl ProcTable {
         let Some(r) = self.rows.get(row_ix) else {
             return String::new();
         };
+        let c = self.col(col_ix);
         if let RowKey::Section(kind) = r.key {
-            return if col_ix == 0 { text::section(kind, r.members as usize) } else { String::new() };
+            return if c == Col::Name { text::section(kind, r.members as usize) } else { String::new() };
         }
-        match col_ix {
-            0 if r.members > 1 => format!("{} ({})", r.name, r.members),
-            0 => r.name.clone(),
-            1 => r.pid.map(|p| p.to_string()).unwrap_or_default(),
-            2 => format::percent(r.cpu),
-            3 => format::bytes(r.memory),
-            4 => format::rate(r.io_bps),
-            5 => format::percent(r.gpu),
+        let e = &r.extra;
+        match c {
+            Col::Name if r.members > 1 => format!("{} ({})", r.name, r.members),
+            Col::Name => r.name.clone(),
+            Col::Pid => r.pid.map(|p| p.to_string()).unwrap_or_default(),
+            Col::Cpu => format::percent(r.cpu),
+            Col::Memory => format::bytes(r.memory),
+            Col::Io => format::rate(r.io_bps),
+            Col::Gpu => format::percent(r.gpu),
             // unelevated Windows doesn't let a process's traffic be counted: "—", and the header says why
-            6 => r.net_bps.map_or_else(|| text::NO_VALUE.into(), format::bits),
-            _ => text::NO_VALUE.into(),
+            Col::Net => r.net_bps.map_or_else(|| text::NO_VALUE.into(), format::bits),
+            Col::Threads => e.threads.to_string(),
+            Col::Handles => e.handles.to_string(),
+            Col::Commit => format::bytes(e.commit),
+            Col::PageFile => format::bytes(e.pagefile),
+            Col::PageFaults => e.page_faults.to_string(),
+            Col::DiskRead => format::rate(e.read_bps),
+            Col::DiskWrite => format::rate(e.write_bps),
+            // a group whose processes differ in class has no one to show
+            Col::Priority => r.priority.map_or_else(|| text::NO_VALUE.into(), |p| text::priority_name(p).into()),
         }
     }
 }
@@ -529,7 +500,7 @@ pub fn follow_cursor(table: &mut TableState<ProcTable>, cx: &mut Context<TableSt
 
 impl TableDelegate for ProcTable {
     fn columns_count(&self, _: &App) -> usize {
-        COLUMNS.len()
+        self.columns.cols().len()
     }
 
     fn rows_count(&self, _: &App) -> usize {
@@ -537,21 +508,22 @@ impl TableDelegate for ProcTable {
     }
 
     fn column(&self, col_ix: usize, _: &App) -> Column {
-        let def = &COLUMNS[col_ix];
-        let mut col = Column::new(def.key, (def.title)()).width(px(def.width));
+        let c = self.col(col_ix);
+        let mut col = Column::new(c.key(), c.title()).width(px(c.width()));
         if col_ix > 0 {
             col = col.text_right();
         }
         // a load cell is filled edge to edge, so it keeps its padding inside (see `render_td`)
-        if is_heat_column(col_ix) {
+        if c.heat() {
             col = col.p_0();
         }
-        if let Some(key) = def.sort {
-            col = col.sortable();
-            // the header shows the sort of the last run, or the default one
-            if key == self.view.sort.key {
-                col = if self.view.sort.desc { col.descending() } else { col.ascending() };
-            }
+        // the name keeps its place: the table needs it first (`ColumnSet::moved`)
+        col = col.movable(!c.pinned());
+        let key = c.sort();
+        col = col.sortable();
+        // the header shows the sort of the last run, or the default one
+        if key == self.view.sort.key {
+            col = if self.view.sort.desc { col.descending() } else { col.ascending() };
         }
         col
     }
@@ -563,14 +535,14 @@ impl TableDelegate for ProcTable {
         _: &mut Window,
         _: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        let def = &COLUMNS[col_ix];
-        let total = self.column_total(col_ix);
+        let c = self.col(col_ix);
+        let total = self.column_total(c);
         let net_counted = self.snap.as_ref().is_some_and(|s| s.net_per_process);
         let (text, muted) = (self.palette.text, self.palette.text_secondary);
         div()
-            .id(def.key)
+            .id(c.key())
             .size_full()
-            .when(is_heat_column(col_ix), |el| el.pl(CELL_PAD))
+            .when(c.heat(), |el| el.pl(CELL_PAD))
             .map(|el| match total {
                 Some(total) => el.child(
                     v_flex()
@@ -578,14 +550,14 @@ impl TableDelegate for ProcTable {
                         .justify_center()
                         .items_end()
                         .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(text).child(total))
-                        .child(div().text_xs().text_color(muted).child((def.title)())),
+                        .child(div().text_xs().text_color(muted).child(c.title())),
                 ),
-                None => el.child((def.title)()),
+                None => el.child(c.title()),
             })
-            .when(def.sort == Some(SortKey::Io), |el| {
+            .when(c.sort() == SortKey::Io, |el| {
                 el.tooltip(|window, cx| Tooltip::new(text::col_io_tooltip()).build(window, cx))
             })
-            .when(def.sort == Some(SortKey::Net) && !net_counted, |el| {
+            .when(c.sort() == SortKey::Net && !net_counted, |el| {
                 el.tooltip(|window, cx| Tooltip::new(text::col_network_tooltip()).build(window, cx))
             })
     }
@@ -626,6 +598,18 @@ impl TableDelegate for ProcTable {
             }))
     }
 
+    /// A header was dragged to another place: the column set follows, and keeps the name first. The table has moved its
+    /// own columns already when this returns, so a move the set refuses is put right by reading the columns again.
+    fn move_column(&mut self, col_ix: usize, to_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) {
+        let next = self.columns.moved(col_ix, to_ix);
+        let kept = next != self.columns;
+        self.columns = next;
+        if !kept {
+            let table = cx.entity();
+            cx.defer(move |cx| table.update(cx, |t, cx| t.refresh(cx)));
+        }
+    }
+
     fn perform_sort(
         &mut self,
         col_ix: usize,
@@ -633,9 +617,10 @@ impl TableDelegate for ProcTable {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) {
-        self.view.sort = match (COLUMNS[col_ix].sort, sort) {
-            (Some(key), ColumnSort::Ascending) => Sort { key, desc: false },
-            (Some(key), ColumnSort::Descending) => Sort { key, desc: true },
+        let key = self.col(col_ix).sort();
+        self.view.sort = match sort {
+            ColumnSort::Ascending => Sort { key, desc: false },
+            ColumnSort::Descending => Sort { key, desc: true },
             _ => Sort::default(),
         };
         self.refresh(Cause::Sort);
@@ -652,16 +637,17 @@ impl TableDelegate for ProcTable {
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         if col_ix != 0 {
-            let t = self.rows.get(row_ix).map_or(0.0, |r| self.heat(r, col_ix));
+            let c = self.col(col_ix);
+            let t = self.rows.get(row_ix).map_or(0.0, |r| self.heat(r, c));
             let cell = div()
                 .text_color(self.palette.text)
                 // tabular digits: numbers in a column line up and don't jiggle as they change
                 .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
-            if !is_heat_column(col_ix) {
+            if !c.heat() {
                 return cell.child(self.cell_text(row_ix, col_ix)).into_any_element();
             }
             // the chart at the left of the cell, the number at its right
-            let spark = self.spark(row_ix, col_ix);
+            let spark = self.spark(row_ix, c);
             let line = self.palette.text.opacity(0.4);
             return cell
                 .size_full()
@@ -936,6 +922,26 @@ mod tests {
         for i in 0..=ms / 16 {
             t.tick(base + Duration::from_millis(i * 16));
         }
+    }
+
+    #[test]
+    fn an_optional_column_shows_its_counter_and_hiding_the_sorted_column_goes_back_to_the_name() {
+        use crate::procs::columns::{Col, ColumnSet};
+        let mut t = table();
+        feed(&mut t, vec![ProcInfo { threads: 7, handles: 123, ..p(1, 1.0) }, p(2, 2.0)], Cause::Reset);
+        t.set_columns(ColumnSet::default().toggled(Col::Threads).toggled(Col::Handles));
+        let at = |c: Col| t.columns.cols().iter().position(|x| *x == c).unwrap();
+        let row_of_1 = t.rows.iter().position(|r| r.pid == Some(1)).unwrap();
+        assert_eq!(t.cell_text(row_of_1, at(Col::Threads)), "7");
+        assert_eq!(t.cell_text(row_of_1, at(Col::Handles)), "123");
+        // sorted by a shown column: kept
+        t.view.sort = Sort { key: SortKey::Threads, desc: true };
+        t.set_columns(t.columns.clone().toggled(Col::Pid));
+        assert_eq!(t.view.sort.key, SortKey::Threads);
+        // the sorted column is hidden: the table is sorted by the name again, so the header says what the rows do
+        t.set_columns(t.columns.clone().toggled(Col::Threads));
+        assert_eq!(t.view.sort, Sort::default());
+        assert_eq!(pids(&t), vec![1, 2]);
     }
 
     #[test]

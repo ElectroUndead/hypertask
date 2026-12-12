@@ -725,3 +725,32 @@ pub fn services_slow() -> &'static str {
 pub fn not_answered_yet() -> &'static str {
     t!("Windows has not answered yet")
 }
+
+// Optional columns of the process table
+pub fn col_threads() -> &'static str {
+    t!("Threads")
+}
+pub fn col_handles() -> &'static str {
+    t!("Handles")
+}
+pub fn col_commit() -> &'static str {
+    t!("Commit")
+}
+pub fn col_page_file() -> &'static str {
+    t!("Page file")
+}
+pub fn col_page_faults() -> &'static str {
+    t!("Page faults")
+}
+pub fn col_disk_read() -> &'static str {
+    t!("Disk read")
+}
+pub fn col_disk_write() -> &'static str {
+    t!("Disk write")
+}
+pub fn columns_button() -> &'static str {
+    t!("Columns")
+}
+pub fn reset_columns() -> &'static str {
+    t!("Reset columns")
+}

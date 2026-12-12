@@ -6,7 +6,7 @@ use std::time::Instant;
 use futures::StreamExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
@@ -18,6 +18,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::anim::Busy;
+use super::columns::{Col, ColumnSet};
 use super::model::{RowKey, Sort, ViewMode, batch_targets};
 use super::table::{Cause, ProcTable, follow_cursor, sync_selection};
 use super::trend::Metric;
@@ -71,6 +72,7 @@ pub fn bind_keys(cx: &mut App) {
 pub struct ViewChanged {
     pub mode: ViewMode,
     pub sort: Sort,
+    pub columns: ColumnSet,
 }
 
 impl EventEmitter<ViewChanged> for ProcessesView {}
@@ -121,8 +123,8 @@ pub struct ProcessesView {
     focus: FocusHandle,
     elevated: bool,
     look: Option<Look>,
-    /// The mode and sort last announced with `ViewChanged`.
-    announced: (ViewMode, Sort),
+    /// The mode, sort and columns last announced with `ViewChanged`.
+    announced: (ViewMode, Sort, ColumnSet),
     /// A frame for the movement of the rows is waiting on a timer; one is enough.
     frame_armed: bool,
     /// The inspector: how far it is open and how wide, what it has read about processes, and what the machine is.
@@ -146,6 +148,7 @@ impl ProcessesView {
     pub fn new(
         elevated: bool,
         view: (ViewMode, Sort),
+        columns: ColumnSet,
         inspector: (bool, f32),
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -155,6 +158,8 @@ impl ProcessesView {
             let mut delegate = ProcTable::new(icons);
             // the view of the last run
             (delegate.view.mode, delegate.view.sort) = view;
+            // a sort by a column that is not shown goes back to the name
+            delegate.set_columns(columns);
             TableState::new(delegate, window, cx)
                 .sortable(true)
                 // a click on a header must not paint its whole column as selected
@@ -206,11 +211,11 @@ impl ProcessesView {
             }),
             // The table has no event for a click on a header, so the sort is looked at whenever it changes.
             cx.observe(&table, |this, table, cx| {
-                let v = &table.read(cx).delegate().view;
-                let now = (v.mode, v.sort);
+                let d = table.read(cx).delegate();
+                let now = (d.view.mode, d.view.sort, d.columns.clone());
                 if now != this.announced {
+                    cx.emit(ViewChanged { mode: now.0, sort: now.1, columns: now.2.clone() });
                     this.announced = now;
-                    cx.emit(ViewChanged { mode: now.0, sort: now.1 });
                 }
             }),
         ];
@@ -230,6 +235,10 @@ impl ProcessesView {
         })
         .detach();
 
+        let announced = {
+            let d = table.read(cx).delegate();
+            (d.view.mode, d.view.sort, d.columns.clone())
+        };
         let drawer = Drawer::new(inspector.0, inspector.1);
         Self {
             table,
@@ -237,7 +246,7 @@ impl ProcessesView {
             focus: cx.focus_handle(),
             elevated,
             look: None,
-            announced: view,
+            announced,
             frame_armed: false,
             drawer: drawer.clone(),
             details: DetailCache::default(),
@@ -469,6 +478,26 @@ impl ProcessesView {
         self.table.update(cx, |t, cx| {
             change(t.delegate_mut());
             t.delegate_mut().refresh(cause);
+            sync_selection(t, cx);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// The column picker: a column shown or hidden. The table reads its columns again, and the choice is kept.
+    fn toggle_column(&mut self, c: Col, cx: &mut Context<Self>) {
+        self.change_columns(cx, |set| set.toggled(c));
+    }
+
+    fn reset_columns(&mut self, cx: &mut Context<Self>) {
+        self.change_columns(cx, |_| ColumnSet::default());
+    }
+
+    fn change_columns(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&ColumnSet) -> ColumnSet) {
+        self.table.update(cx, |t, cx| {
+            let next = f(&t.delegate().columns);
+            t.delegate_mut().set_columns(next);
+            t.refresh(cx);
             sync_selection(t, cx);
             cx.notify();
         });
@@ -838,6 +867,7 @@ impl Render for ProcessesView {
         let has_selection = !d.selection.is_empty();
         let multi = d.selection.is_multi();
         let selected_count = d.selection.len();
+        let columns = d.columns.clone();
         let efficient = has_selection && d.selected_rows().all(|r| r.efficiency);
         let has_exe = d.selected_row().is_some_and(|r| r.exe.is_some());
         // the priority the selected rows share, to mark it in the menu
@@ -933,6 +963,36 @@ impl Render for ProcessesView {
                             .tooltip(text::details())
                             .on_click(cx.listener(move |this, _, window, cx| this.set_inspector(!drawer_open, window, cx))),
                     )
+                    .child({
+                        let this = cx.entity().downgrade();
+                        Button::new("columns")
+                            .icon(Icon::new(IconName::Info).path("icons/columns-3.svg"))
+                            .small()
+                            .ghost()
+                            .tooltip(text::columns_button())
+                            // every column with a tick on those shown; the name stays. Each pick closes the menu.
+                            .dropdown_menu(move |menu, _, _| {
+                                let menu = Col::ALL.iter().fold(menu, |menu: PopupMenu, c| {
+                                    let (this, c) = (this.clone(), *c);
+                                    menu.item(
+                                        PopupMenuItem::new(c.title())
+                                            .checked(columns.contains(c))
+                                            .disabled(c.pinned())
+                                            .on_click(move |_, _, cx| {
+                                                let _ = this.update(cx, |this, cx| this.toggle_column(c, cx));
+                                            }),
+                                    )
+                                });
+                                let this = this.clone();
+                                menu.separator().item(
+                                    PopupMenuItem::new(text::reset_columns()).disabled(columns.is_default()).on_click(
+                                        move |_, _, cx| {
+                                            let _ = this.update(cx, |this, cx| this.reset_columns(cx));
+                                        },
+                                    ),
+                                )
+                            })
+                    })
                     .child(
                         Button::new("priority")
                             .label(text::priority())
