@@ -43,10 +43,13 @@ time is GPUI's cost of drawing a window, not the chart code.
 
 Those figures were taken while the sidebar still had five flowing device cards. The cards are gone and the Now strip
 of the Processes tab (below) has five flowing tiles again; frames are asked for only on a page that has a chart (the
-Processes tab with its strip open, and Performance), so Services and the rest draw nothing while idle. With the strip
-open, on the debug build, window not in front, 16 logical cores, 30 s after a 15 s warm-up: Balanced 14.8 % of one
-core, Off 2.2 % (the release figures above were lower, 8.9 % and 1.6 %, but with an older tree and a quieter PC; both
-are over the idle budget, which only a window with nothing moving meets).
+Processes tab with its strip open, and Performance), so Services and the rest draw nothing while idle. Release build,
+Processes tab with the strip open, the table by type and by name, window not in front, 16 logical cores, 30 s after a
+15 s warm-up, one core = 100 %: Balanced 10.3 %, Off 2.0 %; with the strip hidden 2.0 % in every mode. With the table
+as a list sorted by CPU, where the rows reorder and slide a few times a second: Balanced 13.2 %, Off 7.4 %. The five
+tiles cost about what the five cards did (the renderer rasterises each chart's two paths again every frame), so
+Balanced is still over the 6 % that five flowing charts were to cost, and only a window with nothing moving meets the
+idle budget.
 
 ## Window, keyboard and what is kept
 
@@ -140,6 +143,15 @@ waits for the old window to close instead of handing the start back to it.
   A batch leaves Windows' critical processes and HyperTask itself alone and says how many it skipped. gpui-kit's table
   keeps one selected row of its own; the set lives in the delegate (`select_on_modifier_click(false)`), the table's row
   following its cursor.
+- The rows move (`src/procs/anim.rs`). A row that changes places slides from where it was (about 150 ms for a sort you
+  chose, 240 ms when a refresh reorders), a new process fades in with a faint accent wash that lasts 0.9 s, and a
+  process that ended stays a moment in its place, fading, before the rows under it close up. Only rows that go
+  between two places on screen slide; the rest jump. The numbers always update. A refresh that would reorder the
+  rows is held while the pointer is busy over the table (moving, or resting on a selected row): the rows keep their
+  ranks, the status bar says "Sorting held", and they move once the pointer has rested 300 ms. Choosing a sort moves
+  them at once. With rustyfiles' Animations off the rows simply jump, and a new row's wash holds and drops without
+  fading. A table of rows costs more to draw than a chart, so the movement is drawn at 60 frames a second at most,
+  and only while rows are moving.
 - Priority (toolbar dropdown, the current class ticked): Low, Below normal, Normal, Above normal, High. Real-time is
   left out on purpose, as a program at that level can starve the whole interface. Same PID and creation-time check
   as ending.

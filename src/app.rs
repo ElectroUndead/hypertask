@@ -647,7 +647,10 @@ impl Render for TaskManager {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Instant::now();
         // with animations off a chart changes once per sample and does not flow
-        let mode = if self.motion(cx) { self.chart_mode } else { ChartMode::Off };
+        let motion = self.motion(cx);
+        let mode = if motion { self.chart_mode } else { ChartMode::Off };
+        // and the table's rows jump to their places instead of sliding
+        self.processes.update(cx, |p, cx| p.set_motion(motion, cx));
         let drawing = Drawing {
             slide: if mode == ChartMode::Off { 0.0 } else { self.flow.slide_at(now) },
             snap: mode == ChartMode::PowerSaving,
@@ -743,7 +746,13 @@ impl Render for TaskManager {
         );
         let (side, bottom) = if rail_mode == rail::Mode::Bottom { (None, Some(rail)) } else { (Some(rail), None) };
         let status = statusbar::render(
-            StatusState { snap: self.last.as_deref(), paused: self.paused, elevated: self.elevated },
+            StatusState {
+                snap: self.last.as_deref(),
+                paused: self.paused,
+                elevated: self.elevated,
+                // the order of the table's rows is said only where there is a table
+                sorting_held: (self.page == Page::Processes).then(|| self.processes.read(cx).sorting_held(cx)),
+            },
             &look,
             cx,
         );

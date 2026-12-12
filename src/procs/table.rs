@@ -1,7 +1,9 @@
 //! The process table: a `TableDelegate` over the rows built from the latest snapshot.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
@@ -10,6 +12,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::anim::{self, Animator, QUICK, REORDER};
 use super::heat;
 use super::model::{Row, RowKey, Sort, SortKey, ViewMode, ViewState, build_rows};
 use super::select::Selection;
@@ -18,6 +21,7 @@ use super::view::{Efficiency, EndTask, EndTree, OpenLocation, Properties, Search
 use crate::chart::sparkline::{Series, columns};
 use crate::format;
 use crate::icons::IconCache;
+use crate::motion::spring::Spring;
 use crate::look::palette::{MetricColors, Palette, metric_colors};
 use crate::snapshot::Snapshot;
 use crate::text;
@@ -86,6 +90,33 @@ const COLUMNS: [ColumnDef; 7] = [
     },
 ];
 
+/// Why the rows are being built again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    /// The view changed (another mode, a search, a branch opened): the rows are replaced, nothing moves.
+    Reset,
+    /// A new snapshot.
+    Snapshot,
+    /// The user chose a sort.
+    Sort,
+}
+
+/// Where the pointer last was over the table.
+#[derive(Clone, Copy, Debug)]
+struct Pointer {
+    in_table: bool,
+    /// The row under it, by index at the time.
+    row: Option<usize>,
+    /// When it last moved (or the wheel turned).
+    at: Instant,
+}
+
+impl Default for Pointer {
+    fn default() -> Self {
+        Self { in_table: false, row: None, at: Instant::now() }
+    }
+}
+
 /// The charts in the cells are on unless HYPERTASK_SPARKLINES says off, until Settings has the choice.
 fn sparklines_wanted() -> bool {
     !std::env::var("HYPERTASK_SPARKLINES").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "0" | "no" | "false"))
@@ -106,6 +137,15 @@ pub struct ProcTable {
     sparks: [HashMap<RowKey, Arc<Series>>; 2],
     /// The little charts in the CPU and memory cells.
     pub sparklines: bool,
+    /// Which rows slide, fade in or out, and how far each has come.
+    pub anim: Animator,
+    /// Where the pointer is and since when: a refresh that would reorder the rows waits while it is busy on them.
+    pointer: Pointer,
+    /// The order of the rows is held (a refresh would have reordered them under the pointer): the numbers update, the
+    /// ranks do not.
+    pub held: bool,
+    /// The rows on screen, as the table last told.
+    visible: Range<usize>,
     /// Set from the window's look (`ProcessesView::set_look`).
     pub palette: Palette,
     pub metrics: MetricColors,
@@ -123,6 +163,10 @@ impl ProcTable {
             trends: Trends::default(),
             sparks: [HashMap::new(), HashMap::new()],
             sparklines: sparklines_wanted(),
+            anim: Animator::default(),
+            pointer: Pointer::default(),
+            held: false,
+            visible: 0..0,
             palette: Palette::dark(None),
             metrics: metric_colors(true),
         }
@@ -135,11 +179,117 @@ impl ProcTable {
         self.snap = Some(snap);
     }
 
+    /// The rows again from the snapshot and the view, with no movement: another view, a search, a branch opened.
     pub fn rebuild(&mut self) {
-        self.rows = match &self.snap {
-            Some(s) => build_rows(s, &self.view),
-            None => Vec::new(),
+        self.refresh(Cause::Reset);
+    }
+
+    /// The rows again, and what moved is set sliding. `cause` says why: a new snapshot (rows may come, go and, when
+    /// the pointer lets them, reorder) or a sort the user chose.
+    pub fn refresh(&mut self, cause: Cause) {
+        let Some(snap) = self.snap.clone() else {
+            self.rows.clear();
+            self.anim.reset();
+            self.held = false;
+            return;
         };
+        if cause == Cause::Reset {
+            self.rows = build_rows(&snap, &self.view);
+            self.anim.reset();
+            self.held = false;
+            return;
+        }
+        let now = Instant::now();
+        // rows whose fade is over leave now: the rows under them close up by the slide planned below
+        self.anim.tick(now);
+        let old = self.keys();
+        let shown: Vec<RowKey> = old.iter().filter(|k| !self.anim.is_leaving(k)).cloned().collect();
+        let mut new = build_rows(&snap, &self.view);
+        let mut spring = QUICK;
+        self.held = false;
+        if cause == Cause::Snapshot {
+            let live: Vec<RowKey> = new.iter().map(|r| r.key.clone()).collect();
+            if anim::survivors_reordered(&shown, &live) {
+                if self.reorder_allowed(now) {
+                    spring = REORDER;
+                } else {
+                    // the ranks stay as they are on screen; only the numbers change
+                    self.held = true;
+                    self.view.ranks = Some(anim::ranks(&shown));
+                    new = build_rows(&snap, &self.view);
+                    self.view.ranks = None;
+                }
+            }
+            // a process that ended stays a moment as a fading row
+            let still: std::collections::HashSet<&RowKey> = new.iter().map(|r| &r.key).collect();
+            let ended: Vec<RowKey> = shown.iter().filter(|k| !still.contains(k)).cloned().collect();
+            for k in ended {
+                self.anim.leave(k);
+            }
+        }
+        new = anim::with_ghosts(&self.rows, new, &self.anim.leaving_keys());
+        self.rows = new;
+        self.flip(&old, spring, cause == Cause::Snapshot && !old.is_empty());
+    }
+
+    /// The keys of the rows as shown now, ghosts included.
+    fn keys(&self) -> Vec<RowKey> {
+        self.rows.iter().map(|r| r.key.clone()).collect()
+    }
+
+    /// The pointer lets a refresh reorder the rows (`anim::reorder_allowed`).
+    fn reorder_allowed(&self, now: Instant) -> bool {
+        let over_selected = self
+            .pointer
+            .row
+            .and_then(|i| self.rows.get(i))
+            .is_some_and(|r| self.selection.contains(&r.key));
+        anim::reorder_allowed(self.pointer.in_table, now.saturating_duration_since(self.pointer.at), over_selected)
+    }
+
+    /// Sets the rows that changed places since `old` sliding, and a row that is new fading in (`enter`). Only rows
+    /// that go from one place on screen to another slide; the rest jump.
+    fn flip(&mut self, old: &[RowKey], spring: Spring, enter: bool) {
+        let p = anim::plan(old, &self.keys());
+        let moved: Vec<anim::Moved> =
+            p.moved.into_iter().filter(|m| anim::slides(m.from, m.to, &self.visible)).collect();
+        self.anim.slide(&moved, spring);
+        if enter {
+            for k in p.entered {
+                self.anim.enter(k);
+            }
+        }
+    }
+
+    /// One frame of the movement: the rows that finished fading out are taken off and the ones under them close up.
+    /// Returns whether the rows changed.
+    pub fn tick(&mut self, now: Instant) -> bool {
+        let gone = self.anim.tick(now);
+        if gone.is_empty() {
+            return false;
+        }
+        let old = self.keys();
+        self.rows.retain(|r| !gone.contains(&r.key));
+        self.flip(&old, QUICK, false);
+        true
+    }
+
+    /// The pointer moved over a row of the table.
+    pub fn pointer_over(&mut self, row_ix: usize) {
+        self.pointer = Pointer { in_table: true, row: Some(row_ix), at: Instant::now() };
+    }
+
+    /// The pointer came into the table or left it; a wheel turn counts as the pointer moving.
+    pub fn pointer_in(&mut self, inside: bool) {
+        self.pointer.in_table = inside;
+        self.pointer.at = Instant::now();
+        if !inside {
+            self.pointer.row = None;
+        }
+    }
+
+    pub fn pointer_stirred(&mut self) {
+        self.pointer.at = Instant::now();
     }
 
     /// The one selected row, when exactly one is: what Open file location, Search online and Properties act on.
@@ -164,7 +314,7 @@ impl ProcTable {
     /// A click on a row with the keys that were held: Ctrl toggles it, Shift takes the range from the last plain
     /// click (Ctrl+Shift adds it), neither selects it alone.
     fn click(&mut self, row_ix: usize, ctrl: bool, shift: bool) {
-        let Some(key) = self.rows.get(row_ix).map(|r| r.key.clone()) else {
+        let Some(key) = self.rows.get(row_ix).map(|r| r.key.clone()).filter(|k| !self.anim.is_leaving(k)) else {
             return;
         };
         match (ctrl, shift) {
@@ -402,9 +552,21 @@ impl TableDelegate for ProcTable {
             .get(row_ix)
             .is_some_and(|r| self.selection.contains(&r.key) && self.selection.cursor() != Some(&r.key));
         let wash = self.palette.accent.opacity(0.16);
+        // a row on its way to its place, or new, or leaving: how far from its place, and how visible
+        let key = self.rows.get(row_ix).map(|r| &r.key);
+        let off = key.map_or(0.0, |k| self.anim.offset(k));
+        let entering = key.and_then(|k| self.anim.entering_look(k));
+        let leaving = key.and_then(|k| self.anim.leaving_look(k));
+        let accent = self.palette.accent;
         div()
             .id(("row", row_ix))
             .when(picked, |el| el.bg(wash))
+            .when(off != 0.0, |el| el.relative().top(px(off)))
+            .when_some(entering, |el, (opacity, wash)| {
+                el.opacity(opacity).when(wash > 0.0, |el| el.bg(accent.opacity(wash)))
+            })
+            .when_some(leaving, |el, (opacity, slide)| el.relative().left(px(slide)).opacity(opacity))
+            .on_mouse_move(cx.listener(move |table, _: &MouseMoveEvent, _, _| table.delegate_mut().pointer_over(row_ix)))
             .on_click(cx.listener(move |table, e: &ClickEvent, _, cx| {
                 let m = e.modifiers();
                 table.delegate_mut().click(row_ix, m.secondary(cx), m.shift);
@@ -425,7 +587,7 @@ impl TableDelegate for ProcTable {
             (Some(key), ColumnSort::Descending) => Sort { key, desc: true },
             _ => Sort::default(),
         };
-        self.rebuild();
+        self.refresh(Cause::Sort);
         // The table is mid-update here; fix the selection once it is done.
         let table = cx.entity();
         cx.defer(move |cx| table.update(cx, sync_selection));
@@ -464,7 +626,7 @@ impl TableDelegate for ProcTable {
                 .child(self.cell_text(row_ix, col_ix))
                 .into_any_element();
         }
-        let Some(row) = self.rows.get(row_ix).cloned() else {
+        let Some(row) = self.rows.get(row_ix) else {
             return div().into_any_element();
         };
         // a section's heading: its name and how many processes it holds, no icon, nothing to expand
@@ -577,6 +739,10 @@ impl TableDelegate for ProcTable {
             .into_any_element()
     }
 
+    fn visible_rows_changed(&mut self, visible: Range<usize>, _: &mut Window, _: &mut Context<TableState<Self>>) {
+        self.visible = visible;
+    }
+
     fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {
         Some(self.cell_text(row_ix, col_ix).into())
     }
@@ -618,5 +784,252 @@ impl TableDelegate for ProcTable {
         )
         .menu_with_disabled(text::search_online(), Box::new(SearchOnline), many)
         .menu_with_disabled(text::properties(), Box::new(Properties), many || row.exe.is_none())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // not `super::*`: gpui's glob brings its own `test` macro, which shadows the built-in one
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use super::{Cause, ProcTable};
+    use crate::icons::IconCache;
+    use crate::procs::anim::POINTER_IDLE;
+    use crate::procs::model::{RowKey, Sort, SortKey, ViewMode};
+    use crate::snapshot::{ProcInfo, ProcKey, Snapshot};
+
+    fn p(pid: u32, cpu: f32) -> ProcInfo {
+        ProcInfo {
+            pid,
+            parent: None,
+            name: format!("p{pid}.exe"),
+            exe: Some(Arc::new(PathBuf::from(format!("C:\\Apps\\p{pid}.exe")))),
+            description: None,
+            efficiency: false,
+            has_window: false,
+            windows_component: false,
+            start_time: pid as u64,
+            cpu,
+            memory: 0,
+            io_bps: 0,
+            gpu: 0.0,
+            net_bps: None,
+            io_read_bps: 0,
+            io_write_bps: 0,
+            handles: 0,
+            page_faults: 0,
+            private_bytes: 0,
+            pagefile_bytes: 0,
+            threads: 1,
+            base_priority: 8,
+        }
+    }
+
+    fn snap(procs: Vec<ProcInfo>) -> Arc<Snapshot> {
+        Arc::new(Snapshot {
+            taken: Instant::now(),
+            procs,
+            threads: 0,
+            handles: 0,
+            net_per_process: false,
+            cpu_total: 0.0,
+            mem_used: 0,
+            mem_total: 0,
+            devices: Default::default(),
+            mem_committed: None,
+            mem_cached: None,
+            uptime_secs: 0,
+            collect_ms: 0,
+        })
+    }
+
+    fn key(pid: u32) -> RowKey {
+        RowKey::Proc(ProcKey { pid, start_time: pid as u64 })
+    }
+
+    /// A list view sorted by CPU, heaviest first, with 20 rows on screen and animations on.
+    fn table() -> ProcTable {
+        let (icons, _rx) = IconCache::new();
+        let mut t = ProcTable::new(icons);
+        t.view.mode = ViewMode::List;
+        t.view.sort = Sort { key: SortKey::Cpu, desc: true };
+        t.visible = 0..20;
+        t.anim.set_animate(true);
+        t
+    }
+
+    fn feed(t: &mut ProcTable, procs: Vec<ProcInfo>, cause: Cause) {
+        t.set_snapshot(snap(procs));
+        t.refresh(cause);
+    }
+
+    fn pids(t: &ProcTable) -> Vec<u32> {
+        t.rows.iter().map(|r| r.pid.unwrap()).collect()
+    }
+
+    /// The pointer rests over the table, and has moved just now.
+    fn pointer_busy(t: &mut ProcTable) {
+        t.pointer_over(1);
+    }
+
+    fn pointer_rested(t: &mut ProcTable) {
+        t.pointer_over(1);
+        t.pointer.at = Instant::now() - POINTER_IDLE - Duration::from_millis(50);
+    }
+
+    /// Runs the animator's clock for `ms` milliseconds in 16 ms frames.
+    fn run(t: &mut ProcTable, ms: u64) {
+        let base = Instant::now();
+        for i in 0..=ms / 16 {
+            t.tick(base + Duration::from_millis(i * 16));
+        }
+    }
+
+    #[test]
+    fn a_reorder_waits_while_the_pointer_is_busy_on_the_rows() {
+        let mut t = table();
+        feed(&mut t, vec![p(1, 9.0), p(2, 5.0), p(3, 1.0)], Cause::Reset);
+        assert_eq!(pids(&t), vec![1, 2, 3]);
+        pointer_busy(&mut t);
+        // 3 is now the busiest, but the ranks hold; the numbers are the new ones
+        feed(&mut t, vec![p(1, 2.0), p(2, 5.0), p(3, 8.0)], Cause::Snapshot);
+        assert_eq!(pids(&t), vec![1, 2, 3]);
+        assert!(t.held);
+        assert_eq!(t.rows[2].cpu, 8.0);
+        // the pointer rests: the next refresh puts them in order
+        pointer_rested(&mut t);
+        feed(&mut t, vec![p(1, 2.0), p(2, 5.0), p(3, 8.0)], Cause::Snapshot);
+        assert_eq!(pids(&t), vec![3, 2, 1]);
+        assert!(!t.held);
+    }
+
+    #[test]
+    fn a_pointer_resting_on_a_selected_row_holds_the_order() {
+        let mut t = table();
+        feed(&mut t, vec![p(1, 9.0), p(2, 5.0)], Cause::Reset);
+        t.selection.select_only(&key(2));
+        // rested a long time, over row 1 (which is process 2)
+        pointer_rested(&mut t);
+        feed(&mut t, vec![p(1, 1.0), p(2, 5.0)], Cause::Snapshot);
+        assert_eq!(pids(&t), vec![1, 2], "held: the pointer is on the selected row");
+        assert!(t.held);
+    }
+
+    #[test]
+    fn with_the_pointer_outside_the_table_rows_reorder_and_slide() {
+        let mut t = table();
+        feed(&mut t, vec![p(1, 9.0), p(2, 5.0)], Cause::Reset);
+        feed(&mut t, vec![p(1, 1.0), p(2, 5.0)], Cause::Snapshot);
+        assert_eq!(pids(&t), vec![2, 1]);
+        assert!(!t.held);
+        // each is drawn from where it was
+        assert!((t.anim.offset(&key(2)) - crate::procs::anim::ROW_H).abs() < 1e-3);
+        assert!((t.anim.offset(&key(1)) + crate::procs::anim::ROW_H).abs() < 1e-3);
+    }
+
+    #[test]
+    fn choosing_a_sort_reorders_at_once_whatever_the_pointer_does() {
+        let mut t = table();
+        feed(&mut t, vec![p(1, 9.0), p(2, 5.0), p(3, 1.0)], Cause::Reset);
+        pointer_busy(&mut t);
+        t.view.sort = Sort { key: SortKey::Cpu, desc: false };
+        t.refresh(Cause::Sort);
+        assert_eq!(pids(&t), vec![3, 2, 1]);
+        assert!(!t.held);
+        // row 2 stays; the others slide
+        assert_eq!(t.anim.offset(&key(2)), 0.0);
+        assert!(t.anim.offset(&key(1)) != 0.0);
+    }
+
+    #[test]
+    fn rows_off_screen_jump_instead_of_sliding() {
+        let mut t = table();
+        t.visible = 0..1;
+        feed(&mut t, vec![p(1, 9.0), p(2, 5.0)], Cause::Reset);
+        feed(&mut t, vec![p(1, 1.0), p(2, 5.0)], Cause::Snapshot);
+        assert_eq!(pids(&t), vec![2, 1]);
+        assert_eq!((t.anim.offset(&key(1)), t.anim.offset(&key(2))), (0.0, 0.0), "row 1 is off screen");
+    }
+
+    #[test]
+    fn a_view_change_moves_nothing() {
+        let mut t = table();
+        feed(&mut t, vec![p(1, 9.0), p(2, 5.0)], Cause::Reset);
+        t.view.sort = Sort { key: SortKey::Cpu, desc: false };
+        t.refresh(Cause::Reset);
+        assert_eq!(pids(&t), vec![2, 1]);
+        assert_eq!((t.anim.offset(&key(1)), t.anim.offset(&key(2))), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_new_process_enters_and_the_rows_under_it_make_room() {
+        let mut t = table();
+        feed(&mut t, vec![p(1, 9.0), p(3, 1.0)], Cause::Reset);
+        feed(&mut t, vec![p(1, 9.0), p(2, 5.0), p(3, 1.0)], Cause::Snapshot);
+        assert_eq!(pids(&t), vec![1, 2, 3]);
+        assert!(t.anim.entering_look(&key(2)).is_some());
+        assert!(t.anim.entering_look(&key(1)).is_none());
+        // 3 came from a row higher
+        assert!((t.anim.offset(&key(3)) + crate::procs::anim::ROW_H).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_first_rows_are_not_announced_as_new() {
+        let mut t = table();
+        feed(&mut t, vec![p(1, 9.0), p(2, 5.0)], Cause::Snapshot);
+        assert!(t.anim.entering_look(&key(1)).is_none());
+    }
+
+    #[test]
+    fn a_process_that_ended_fades_out_in_its_place_and_then_the_rows_close_up() {
+        let mut t = table();
+        feed(&mut t, vec![p(1, 9.0), p(2, 5.0), p(3, 1.0)], Cause::Reset);
+        feed(&mut t, vec![p(1, 9.0), p(3, 1.0)], Cause::Snapshot);
+        // still in its place, fading, and not to be clicked
+        assert_eq!(pids(&t), vec![1, 2, 3]);
+        assert!(t.anim.is_leaving(&key(2)));
+        t.click(1, false, false);
+        assert!(t.selection.is_empty(), "a row that is leaving can't be picked");
+        // 140 ms later it is gone, and row 3 comes up from where it was
+        run(&mut t, 200);
+        assert_eq!(pids(&t), vec![1, 3]);
+        assert!(!t.anim.is_leaving(&key(2)));
+    }
+
+    #[test]
+    fn a_row_that_ended_and_one_that_came_in_one_refresh() {
+        let mut t = table();
+        feed(&mut t, vec![p(1, 9.0), p(2, 5.0), p(3, 1.0)], Cause::Reset);
+        feed(&mut t, vec![p(1, 9.0), p(3, 1.0), p(4, 0.5)], Cause::Snapshot);
+        // 2 stays where it was (fading), 4 is new at the end
+        assert_eq!(pids(&t), vec![1, 2, 3, 4]);
+        run(&mut t, 200);
+        assert_eq!(pids(&t), vec![1, 3, 4]);
+    }
+
+    #[test]
+    fn with_animations_off_a_row_that_ended_is_gone_at_once() {
+        let mut t = table();
+        t.anim.set_animate(false);
+        feed(&mut t, vec![p(1, 9.0), p(2, 5.0)], Cause::Reset);
+        feed(&mut t, vec![p(1, 9.0)], Cause::Snapshot);
+        assert_eq!(pids(&t), vec![1]);
+        assert_eq!(t.anim.offset(&key(1)), 0.0);
+    }
+
+    #[test]
+    fn a_held_order_still_shows_new_rows_and_drops_ended_ones() {
+        let mut t = table();
+        feed(&mut t, vec![p(1, 9.0), p(2, 5.0), p(3, 1.0)], Cause::Reset);
+        pointer_busy(&mut t);
+        // 3 would lead now; 2 has ended; 4 is new
+        feed(&mut t, vec![p(1, 2.0), p(3, 8.0), p(4, 0.5)], Cause::Snapshot);
+        assert!(t.held);
+        // 1 and 3 keep their ranks, the ghost of 2 stays between them, the new one comes after the ranked
+        assert_eq!(pids(&t), vec![1, 2, 3, 4]);
+        run(&mut t, 200);
+        assert_eq!(pids(&t), vec![1, 3, 4]);
     }
 }

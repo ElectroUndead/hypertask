@@ -1,6 +1,7 @@
 //! The «Процессы» tab: search, view mode, actions and the table.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use futures::StreamExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
@@ -15,8 +16,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::anim::Busy;
 use super::model::{RowKey, Sort, ViewMode, batch_targets};
-use super::table::{ProcTable, follow_cursor, sync_selection};
+use super::table::{Cause, ProcTable, follow_cursor, sync_selection};
 use crate::icons::IconCache;
 use crate::keys::{self, Back, Layers, Step};
 use crate::look::Look;
@@ -35,6 +37,8 @@ crate::actions!(
 );
 
 const CONTEXT: &str = "Processes";
+/// The longest wait between two frames of the rows' movement.
+const FRAME: std::time::Duration = std::time::Duration::from_micros(16_667);
 /// Delete ends the selected process, but never while a text field has the keyboard: there it deletes a letter. (A
 /// field's own Delete binding is deeper and would take the key first; this makes sure of it.)
 pub const DELETE_CONTEXT: &str = "Processes && !Input";
@@ -83,6 +87,8 @@ pub struct ProcessesView {
     look: Option<Look>,
     /// The mode and sort last announced with `ViewChanged`.
     announced: (ViewMode, Sort),
+    /// A frame for the movement of the rows is waiting on a timer; one is enough.
+    frame_armed: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -175,6 +181,7 @@ impl ProcessesView {
             elevated,
             look: None,
             announced: view,
+            frame_armed: false,
             _subs: subs,
         }
     }
@@ -227,20 +234,38 @@ impl ProcessesView {
     }
 
     pub fn apply(&mut self, snap: Arc<Snapshot>, cx: &mut Context<Self>) {
-        self.update_table(cx, move |d| d.set_snapshot(snap));
+        self.update_table_as(Cause::Snapshot, cx, move |d| d.set_snapshot(snap));
+    }
+
+    /// Rustyfiles' Animations setting: without it the rows jump to their places.
+    pub fn set_motion(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.table.update(cx, |t, _| {
+            if t.delegate().anim.animate() != on {
+                t.delegate_mut().anim.set_animate(on);
+            }
+        });
+    }
+
+    /// The rows keep their ranks while the pointer is busy on them (the status bar says so).
+    pub fn sorting_held(&self, cx: &App) -> bool {
+        self.table.read(cx).delegate().held
     }
 
     /// The Now strip's tile asked for this sort. The header's arrow is part of the table's own columns, so they are
     /// read again.
     pub fn set_sort(&mut self, sort: Sort, cx: &mut Context<Self>) {
-        self.update_table(cx, move |d| d.view.sort = sort);
+        self.update_table_as(Cause::Sort, cx, move |d| d.view.sort = sort);
         self.table.update(cx, |t, cx| t.refresh(cx));
     }
 
     fn update_table(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut ProcTable)) {
+        self.update_table_as(Cause::Reset, cx, change);
+    }
+
+    fn update_table_as(&mut self, cause: Cause, cx: &mut Context<Self>, change: impl FnOnce(&mut ProcTable)) {
         self.table.update(cx, |t, cx| {
             change(t.delegate_mut());
-            t.delegate_mut().rebuild();
+            t.delegate_mut().refresh(cause);
             sync_selection(t, cx);
             cx.notify();
         });
@@ -497,6 +522,34 @@ impl ProcessesView {
 
 impl Render for ProcessesView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The rows that are sliding, fading in or out: this frame's places, and the next frame if any are still moving
+        // (the view is cached, so it asks for its own redraws).
+        let busy = self.table.update(cx, |t, cx| {
+            if t.delegate_mut().tick(Instant::now()) {
+                sync_selection(t, cx);
+            }
+            t.delegate().anim.busy()
+        });
+        // 60 frames a second at most, whatever the display does: a drawn frame of the table costs far more than one
+        // of a chart, and the eye does not need more for a row sliding a few rows
+        let wait = match busy {
+            Busy::Idle => None,
+            Busy::Frame => Some(FRAME),
+            Busy::After(wait) => Some(wait),
+        };
+        if let Some(wait) = wait
+            && !self.frame_armed
+        {
+            self.frame_armed = true;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.frame_armed = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         let d = self.table.read(cx).delegate();
         let mode = d.view.mode;
         // a section's heading is not a process: it is never part of the selection
@@ -639,8 +692,17 @@ impl Render for ProcessesView {
             )
             .child(
                 div()
+                    .id("process-table")
                     .flex_1()
                     .min_h_0()
+                    // a refresh does not reorder the rows under a pointer that is busy on them (`anim`)
+                    .on_hover(cx.listener(|this, inside: &bool, _, cx| {
+                        let inside = *inside;
+                        this.table.update(cx, |t, _| t.delegate_mut().pointer_in(inside));
+                    }))
+                    .on_scroll(cx.listener(|this, _: &ScrollEvent, _, cx| {
+                        this.table.update(cx, |t, _| t.delegate_mut().pointer_stirred());
+                    }))
                     // tall enough for a load column's total above its name
                     .child(DataTable::new(&self.table).stripe(true).header_row_height(px(44.))),
             )

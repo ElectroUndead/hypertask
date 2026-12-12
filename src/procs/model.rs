@@ -107,6 +107,9 @@ pub enum RowKey {
 pub struct Row {
     pub key: RowKey,
     pub name: String,
+    /// `name` in lower case, made once: the sort compares names for every pair of rows, and lowercasing both of them
+    /// each time was most of its cost.
+    pub lname: String,
     pub pid: Option<u32>,
     pub exe: Option<Arc<PathBuf>>,
     pub cpu: f32,
@@ -127,6 +130,14 @@ pub struct Row {
     pub members: u32,
 }
 
+impl Row {
+    /// A row shown under another name than its process's file name (the program's own name in the By type view).
+    fn renamed(&mut self, name: String) {
+        self.lname = name.to_lowercase();
+        self.name = name;
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct ViewState {
     pub mode: ViewMode,
@@ -137,6 +148,9 @@ pub struct ViewState {
     pub collapsed: HashSet<ProcKey>,
     /// Apps mode: groups that are open.
     pub expanded_apps: HashSet<String>,
+    /// While the order is held (see `anim`): the rank each row had on screen. Rows are then ordered by it, wherever
+    /// the sort would put them, and rows it has not seen yet come after those it has.
+    pub ranks: Option<HashMap<RowKey, u32>>,
 }
 
 fn matches(p: &ProcInfo, filter: &str) -> bool {
@@ -158,12 +172,7 @@ fn cmp_f32(a: f32, b: f32) -> Ordering {
 /// Compares two rows by the sort key, falling back to name and PID so the order is total and
 /// rows with equal values do not swap places between refreshes.
 fn cmp_rows(a: &Row, b: &Row, sort: Sort) -> Ordering {
-    let by_name = || {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
-            .then(a.pid.cmp(&b.pid))
-    };
+    let by_name = || a.lname.cmp(&b.lname).then(a.pid.cmp(&b.pid));
     let primary = match sort.key {
         SortKey::Name => by_name(),
         SortKey::Pid => a.pid.cmp(&b.pid),
@@ -181,10 +190,24 @@ fn cmp_rows(a: &Row, b: &Row, sort: Sort) -> Ordering {
     primary.then_with(by_name)
 }
 
+/// The order of two rows in `view`: by the ranks it holds when there are any, else by its sort.
+fn cmp_view(a: &Row, b: &Row, view: &ViewState) -> Ordering {
+    match &view.ranks {
+        Some(ranks) => match (ranks.get(&a.key), ranks.get(&b.key)) {
+            (Some(x), Some(y)) => x.cmp(y),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => cmp_rows(a, b, view.sort),
+        },
+        None => cmp_rows(a, b, view.sort),
+    }
+}
+
 fn proc_row(p: &ProcInfo, depth: u16) -> Row {
     Row {
         key: RowKey::Proc(p.key()),
         name: p.name.clone(),
+        lname: p.name.to_lowercase(),
         pid: Some(p.pid),
         exe: p.exe.clone(),
         cpu: p.cpu,
@@ -225,7 +248,7 @@ pub fn build_rows(snap: &Snapshot, view: &ViewState) -> Vec<Row> {
                 .filter(|p| matches(p, &view.filter))
                 .map(|p| proc_row(p, 0))
                 .collect();
-            rows.sort_by(|a, b| cmp_rows(a, b, view.sort));
+            rows.sort_by(|a, b| cmp_view(a, b, view));
             rows
         }
         ViewMode::Tree => build_tree(snap, view),
@@ -263,15 +286,9 @@ fn build_tree(snap: &Snapshot, view: &ViewState) -> Vec<Row> {
     });
     let shown = |i: &usize| visible.as_ref().is_none_or(|v| v.contains(i));
 
-    let sort_ix = |ixs: &mut Vec<usize>| {
-        ixs.sort_by(|a, b| {
-            cmp_rows(
-                &proc_row(&procs[*a], 0),
-                &proc_row(&procs[*b], 0),
-                view.sort,
-            )
-        });
-    };
+    // one row per process, made once: the sort compares them many times over
+    let base: Vec<Row> = procs.iter().map(|p| proc_row(p, 0)).collect();
+    let sort_ix = |ixs: &mut Vec<usize>| ixs.sort_by(|a, b| cmp_view(&base[*a], &base[*b], view));
 
     let mut out = Vec::with_capacity(procs.len());
     let mut roots: Vec<usize> = roots.into_iter().filter(|i| shown(i)).collect();
@@ -281,7 +298,8 @@ fn build_tree(snap: &Snapshot, view: &ViewState) -> Vec<Row> {
     while let Some((i, depth)) = stack.pop() {
         let p = &procs[i];
         let mut kids: Vec<usize> = children[i].iter().copied().filter(|c| shown(c)).collect();
-        let mut row = proc_row(p, depth);
+        let mut row = base[i].clone();
+        row.depth = depth;
         row.expandable = !kids.is_empty();
         // A search opens the branches it matched in.
         row.expanded = row.expandable && (visible.is_some() || !view.collapsed.contains(&p.key()));
@@ -343,16 +361,18 @@ fn build_types(snap: &Snapshot, view: &ViewState) -> Vec<Row> {
         };
         let entry = if let [only] = members.as_slice() {
             let mut row = proc_row(only, 0);
-            row.name = display_name(only);
+            row.renamed(display_name(only));
             (row, Vec::new())
         } else {
             let first = members
                 .iter()
                 .min_by_key(|p| (p.start_time, p.pid))
                 .expect("group is not empty");
+            let name = display_name(first);
             let head = Row {
                 key: RowKey::App(key.clone()),
-                name: display_name(first),
+                lname: name.to_lowercase(),
+                name,
                 pid: None,
                 exe: first.exe.clone(),
                 cpu: members.iter().map(|p| p.cpu).sum::<f32>().min(100.0),
@@ -377,10 +397,11 @@ fn build_types(snap: &Snapshot, view: &ViewState) -> Vec<Row> {
         let Some(mut heads) = sections.remove(&kind) else {
             continue;
         };
-        heads.sort_by(|a, b| cmp_rows(&a.0, &b.0, view.sort));
+        heads.sort_by(|a, b| cmp_view(&a.0, &b.0, view));
         out.push(Row {
             key: RowKey::Section(kind),
             name: String::new(),
+            lname: String::new(),
             pid: None,
             exe: None,
             cpu: 0.0,
@@ -404,11 +425,11 @@ fn build_types(snap: &Snapshot, view: &ViewState) -> Vec<Row> {
                     .iter()
                     .map(|p| {
                         let mut row = proc_row(p, 1);
-                        row.name = display_name(p);
+                        row.renamed(display_name(p));
                         row
                     })
                     .collect();
-                kids.sort_by(|a, b| cmp_rows(a, b, view.sort));
+                kids.sort_by(|a, b| cmp_view(a, b, view));
                 out.extend(kids);
             }
         }
@@ -561,6 +582,45 @@ mod tests {
             rows.iter().map(|r| r.pid.unwrap()).collect::<Vec<_>>(),
             vec![3, 2, 5, 4, 1]
         );
+    }
+
+    #[test]
+    fn held_ranks_order_the_rows_whatever_the_sort_says() {
+        let s = sample();
+        let rank = |ix: usize, n: u32| (RowKey::Proc(s.procs[ix].key()), n);
+        let view = ViewState {
+            sort: Sort { key: SortKey::Cpu, desc: true },
+            // process 5 first, then process 1: neither is where the sort would put it
+            ranks: Some(HashMap::from([rank(4, 0), rank(0, 1)])),
+            ..Default::default()
+        };
+        let rows = build_rows(&s, &view);
+        // the rows the ranks know, in their order, then the rest by the sort (CPU, heaviest first)
+        assert_eq!(rows.iter().map(|r| r.pid.unwrap()).collect::<Vec<_>>(), vec![5, 1, 3, 2, 4]);
+    }
+
+    #[test]
+    fn held_ranks_order_the_children_of_a_branch_too() {
+        let s = sample();
+        let view = ViewState {
+            mode: ViewMode::Tree,
+            sort: Sort { key: SortKey::Cpu, desc: true },
+            // under process 1 the sort puts 2 (5 percent) before 5 (2 percent); the ranks say 5 first
+            ranks: Some(HashMap::from([(RowKey::Proc(s.procs[4].key()), 0)])),
+            ..Default::default()
+        };
+        assert_eq!(names(&build_rows(&s, &view)), vec![("init.exe", 0), ("Agent.exe", 1), ("shell.exe", 1), ("chrome.exe", 2), ("chrome.exe", 3)]);
+    }
+
+    #[test]
+    fn a_row_keeps_its_lower_case_name_for_the_sort() {
+        let rows = build_rows(&sample(), &ViewState::default());
+        assert!(rows.iter().all(|r| r.lname == r.name.to_lowercase()));
+        // and the program's own name in the By type view, not the file's
+        let mut s = types_sample();
+        s.procs[0].description = Some("Zeta Program".into());
+        let types = build_rows(&s, &types_view());
+        assert!(types.iter().filter(|r| !matches!(r.key, RowKey::Section(_))).all(|r| r.lname == r.name.to_lowercase()));
     }
 
     #[test]

@@ -22,6 +22,8 @@ pub struct StatusState<'a> {
     /// The numbers are held (Ctrl is down); the data is then old on purpose.
     pub paused: bool,
     pub elevated: bool,
+    /// On the Processes page: whether the table's rows keep their ranks for now (`procs::anim`). `None` elsewhere.
+    pub sorting_held: Option<bool>,
 }
 
 /// Three missed collections in a row: the numbers on screen are old.
@@ -73,6 +75,25 @@ pub fn render(state: StatusState, look: &Look, cx: &mut Context<TaskManager>) ->
             .child(Icon::new(IconName::Info).path("icons/pause.svg").small())
             .child(text::paused())
     });
+    // Whether the table's order follows the numbers or waits for the pointer. The held one has its icon and a chip, as
+    // the pause has: a state to notice, said in words too.
+    let sorting = state.sorting_held.map(|held| {
+        if held {
+            h_flex()
+                .id("status-sorting")
+                .gap_1()
+                .px_2()
+                .rounded_full()
+                .bg(p.accent.opacity(0.18))
+                .text_color(p.text)
+                .child(Icon::new(IconName::Info).path("icons/pause.svg").small())
+                .child(text::sorting_held())
+                .tooltip(|window, cx| Tooltip::new(text::sorting_held_tip()).build(window, cx))
+                .into_any_element()
+        } else {
+            div().child(text::sorting_live()).into_any_element()
+        }
+    });
     // Who runs it: restarting as administrator is one click away while it is not.
     let badge = if state.elevated {
         h_flex()
@@ -106,6 +127,7 @@ pub fn render(state: StatusState, look: &Look, cx: &mut Context<TaskManager>) ->
         .text_color(p.text_secondary)
         .child(left)
         .child(div().flex_1())
+        .children(sorting)
         .children(paused)
         .child(right)
         .child(badge)

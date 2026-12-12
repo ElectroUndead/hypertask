@@ -150,4 +150,7 @@ pub const EN: &[(&str, &str)] = &[
     ("{used} graphics memory", "{used} graphics memory"),
     ("Sort the table by {name}", "Sort the table by {name}"),
     ("Open {name} in Performance", "Open {name} in Performance"),
+    ("Sorting live", "Sorting live"),
+    ("Sorting held", "Sorting held"),
+    ("The rows keep their places while the pointer is busy on them. They move when it rests.", "The rows keep their places while the pointer is busy on them. They move when it rests."),
 ];

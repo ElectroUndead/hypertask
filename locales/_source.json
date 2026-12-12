@@ -886,5 +886,23 @@
   "key": "Open {name} in Performance",
   "tr": "Open {name} in Performance",
   "en": "Open {name} in Performance"
+ },
+ {
+  "id": "5cc245c7",
+  "key": "Sorting live",
+  "tr": "Sorting live",
+  "en": "Sorting live"
+ },
+ {
+  "id": "ab9f2376",
+  "key": "Sorting held",
+  "tr": "Sorting held",
+  "en": "Sorting held"
+ },
+ {
+  "id": "8a88b022",
+  "key": "The rows keep their places while the pointer is busy on them. They move when it rests.",
+  "tr": "The rows keep their places while the pointer is busy on them. They move when it rests.",
+  "en": "The rows keep their places while the pointer is busy on them. They move when it rests."
  }
 ]

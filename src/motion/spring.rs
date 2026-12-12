@@ -88,6 +88,13 @@ impl Motion {
         *self = Self { from: x, speed: v, target, start: now, ..*self };
     }
 
+    /// Moves the value by `delta` at `now` and keeps its speed and its target: what it is attached to jumped (a row
+    /// that was given a new place), and it carries on from the same screen position without a break in its speed.
+    pub fn displace(&mut self, delta: f32, now: f64) {
+        let (x, v) = self.state(now);
+        *self = Self { from: x + delta as f64, speed: v, start: now, ..*self };
+    }
+
     fn state(&self, now: f64) -> (f64, f64) {
         let (x, v) = self.spring.eval(self.from, self.speed, self.target, now - self.start);
         if (x - self.target).abs() < REST_DISTANCE && v.abs() < REST_SPEED {
@@ -193,6 +200,19 @@ mod tests {
             assert!((m.velocity(0.08) - v).abs() < 1e-4, "{s:?}");
             // it carries on from there and ends at the new target
             assert_eq!(m.value(9.0), 0.0);
+        }
+    }
+
+    #[test]
+    fn a_displaced_motion_keeps_its_speed_and_still_ends_at_its_target() {
+        for s in SPRINGS {
+            let mut m = Motion::at(s, 3.0);
+            m.set_target(0.0, 0.0, true);
+            let (x, v) = (m.value(0.06), m.velocity(0.06));
+            m.displace(2.0, 0.06);
+            assert!((m.value(0.06) - (x + 2.0)).abs() < 1e-6, "{s:?}");
+            assert!((m.velocity(0.06) - v).abs() < 1e-4, "{s:?}");
+            assert_eq!((m.target(), m.value(9.0)), (0.0, 0.0));
         }
     }
 

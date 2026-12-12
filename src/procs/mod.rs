@@ -1,3 +1,4 @@
+pub mod anim;
 pub mod heat;
 pub mod model;
 pub mod select;

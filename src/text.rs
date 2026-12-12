@@ -551,3 +551,14 @@ pub fn tile_sort_tip(name: &str) -> String {
 pub fn tile_open_tip(name: &str) -> String {
     fill(t!("Open {name} in Performance"), &[("name", name)])
 }
+
+// Row order
+pub fn sorting_live() -> &'static str {
+    t!("Sorting live")
+}
+pub fn sorting_held() -> &'static str {
+    t!("Sorting held")
+}
+pub fn sorting_held_tip() -> &'static str {
+    t!("The rows keep their places while the pointer is busy on them. They move when it rests.")
+}
