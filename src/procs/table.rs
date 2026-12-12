@@ -11,6 +11,7 @@ use gpui_kit::*;
 
 use super::heat;
 use super::model::{Row, RowKey, Sort, SortKey, ViewMode, ViewState, build_rows};
+use super::select::Selection;
 use super::view::{Efficiency, EndTask, EndTree, OpenLocation, Properties, SearchOnline};
 use crate::format;
 use crate::icons::IconCache;
@@ -83,8 +84,9 @@ pub struct ProcTable {
     pub snap: Option<Arc<Snapshot>>,
     pub view: ViewState,
     pub rows: Vec<Row>,
-    /// The selected row by identity, so it stays selected while rows move between refreshes.
-    pub selected: Option<RowKey>,
+    /// The selected rows by identity, so they stay selected while rows move between refreshes. The table's own single
+    /// selected row follows the selection's cursor (`sync_selection`).
+    pub selection: Selection,
     pub icons: IconCache,
     /// Set from the window's look (`ProcessesView::set_look`).
     pub palette: Palette,
@@ -98,7 +100,7 @@ impl ProcTable {
             // Windows 11's default: apps, background processes and Windows' own, each by its program name
             view: ViewState { mode: ViewMode::Types, ..ViewState::default() },
             rows: Vec::new(),
-            selected: None,
+            selection: Selection::default(),
             icons,
             palette: Palette::dark(None),
             metrics: metric_colors(true),
@@ -112,9 +114,59 @@ impl ProcTable {
         };
     }
 
+    /// The one selected row, when exactly one is: what Open file location, Search online and Properties act on.
     pub fn selected_row(&self) -> Option<&Row> {
-        let key = self.selected.as_ref()?;
+        if self.selection.len() != 1 {
+            return None;
+        }
+        let key = self.selection.cursor()?;
         self.rows.iter().find(|r| &r.key == key)
+    }
+
+    /// Every selected row, in the order shown.
+    pub fn selected_rows(&self) -> impl Iterator<Item = &Row> {
+        self.rows.iter().filter(|r| self.selection.contains(&r.key))
+    }
+
+    /// The shown rows' keys, for a Shift range.
+    fn order(&self) -> Vec<RowKey> {
+        self.rows.iter().map(|r| r.key.clone()).collect()
+    }
+
+    /// A click on a row with the keys that were held: Ctrl toggles it, Shift takes the range from the last plain
+    /// click (Ctrl+Shift adds it), neither selects it alone.
+    fn click(&mut self, row_ix: usize, ctrl: bool, shift: bool) {
+        let Some(key) = self.rows.get(row_ix).map(|r| r.key.clone()) else {
+            return;
+        };
+        match (ctrl, shift) {
+            (false, false) => self.selection.select_only(&key),
+            (true, false) => self.selection.toggle(&key),
+            (_, true) => {
+                let order = self.order();
+                self.selection.range_to(&order, &key, ctrl);
+            }
+        }
+    }
+
+    /// Shift+Up and Shift+Down.
+    pub fn extend(&mut self, delta: isize) {
+        let order = self.order();
+        self.selection.extend_by(&order, delta);
+    }
+
+    pub fn select_all(&mut self) {
+        let order = self.order();
+        self.selection.select_all(&order);
+    }
+
+    /// Drops what a refresh, a search or a closed branch took off the list.
+    fn prune(&mut self) {
+        if self.selection.cursor().is_none() {
+            return;
+        }
+        let present: std::collections::HashSet<&RowKey> = self.rows.iter().map(|r| &r.key).collect();
+        self.selection.retain(&present);
     }
 
     pub fn toggle(&mut self, key: &RowKey) {
@@ -190,10 +242,11 @@ impl ProcTable {
 /// Points the table's selection at the selected row's new position after the rows changed,
 /// without scrolling: a refresh must never move the view under the user's hands.
 pub fn sync_selection(table: &mut TableState<ProcTable>, cx: &mut Context<TableState<ProcTable>>) {
+    table.delegate_mut().prune();
     let d = table.delegate();
     let want = d
-        .selected
-        .as_ref()
+        .selection
+        .cursor()
         .and_then(|k| d.rows.iter().position(|r| &r.key == k));
     match (want, table.selected_row()) {
         (Some(i), Some(j)) if i == j => {}
@@ -206,11 +259,24 @@ pub fn sync_selection(table: &mut TableState<ProcTable>, cx: &mut Context<TableS
                 .deferred_scroll_to_item = None;
         }
         (None, Some(_)) => {
-            table.delegate_mut().selected = None;
+            table.delegate_mut().selection.clear();
             table.clear_selection(cx);
         }
         (None, None) => {}
     }
+}
+
+/// Points the table's own selected row at the selection's cursor and scrolls it into view: after Shift+arrow and
+/// Ctrl+A, where the user moved the cursor and is looking at it (`sync_selection` keeps the view still instead).
+pub fn follow_cursor(table: &mut TableState<ProcTable>, cx: &mut Context<TableState<ProcTable>>) {
+    let d = table.delegate();
+    let at = d.selection.cursor().and_then(|k| d.rows.iter().position(|r| &r.key == k));
+    if let Some(ix) = at
+        && table.selected_row() != Some(ix)
+    {
+        table.set_selected_row(ix, cx);
+    }
+    cx.notify();
 }
 
 impl TableDelegate for ProcTable {
@@ -274,6 +340,30 @@ impl TableDelegate for ProcTable {
             .when(def.sort == Some(SortKey::Net) && !net_counted, |el| {
                 el.tooltip(|window, cx| Tooltip::new(text::col_network_tooltip()).build(window, cx))
             })
+    }
+
+    /// A selected row that is not the table's own current one is washed with the accent, so a set of rows reads as one.
+    /// The clicks come here too: the table handles a plain click itself, and a Ctrl or Shift click is left to this.
+    fn render_tr(
+        &mut self,
+        row_ix: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> Stateful<Div> {
+        let picked = self
+            .rows
+            .get(row_ix)
+            .is_some_and(|r| self.selection.contains(&r.key) && self.selection.cursor() != Some(&r.key));
+        let wash = self.palette.accent.opacity(0.16);
+        div()
+            .id(("row", row_ix))
+            .when(picked, |el| el.bg(wash))
+            .on_click(cx.listener(move |table, e: &ClickEvent, _, cx| {
+                let m = e.modifiers();
+                table.delegate_mut().click(row_ix, m.secondary(cx), m.shift);
+                sync_selection(table, cx);
+                cx.notify();
+            }))
     }
 
     fn perform_sort(
@@ -383,7 +473,7 @@ impl TableDelegate for ProcTable {
                 .into_any_element(),
         };
 
-        let selected = self.selected.as_ref() == Some(&row.key);
+        let selected = self.selection.contains(&row.key);
         let accent = self.palette.accent;
         let content = h_flex()
             .size_full()
@@ -451,19 +541,28 @@ impl TableDelegate for ProcTable {
             return menu;
         }
         let group = matches!(row.key, RowKey::App(_));
+        // a right click inside a set of rows acts on the whole set; the single-program entries then have no one row
+        let many = self.selection.is_multi() && self.selection.contains(&row.key);
+        let efficient = if many { self.selected_rows().all(|r| r.efficiency) } else { row.efficiency };
         menu.menu(
-            if group { text::end_app() } else { text::end_task() },
+            if many {
+                text::end_selected()
+            } else if group {
+                text::end_app()
+            } else {
+                text::end_task()
+            },
             Box::new(EndTask),
         )
         .menu(text::end_process_tree(), Box::new(EndTree))
-        .menu_with_check(text::efficiency_mode(), row.efficiency, Box::new(Efficiency))
+        .menu_with_check(text::efficiency_mode(), efficient, Box::new(Efficiency))
         .separator()
         .menu_with_disabled(
             text::open_file_location(),
             Box::new(OpenLocation),
-            row.exe.is_none(),
+            many || row.exe.is_none(),
         )
-        .menu(text::search_online(), Box::new(SearchOnline))
-        .menu_with_disabled(text::properties(), Box::new(Properties), row.exe.is_none())
+        .menu_with_disabled(text::search_online(), Box::new(SearchOnline), many)
+        .menu_with_disabled(text::properties(), Box::new(Properties), many || row.exe.is_none())
     }
 }

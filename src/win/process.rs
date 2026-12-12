@@ -7,7 +7,8 @@ use windows::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, HANDLE,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentProcessId, GetProcessTimes, IsProcessCritical, OpenProcess,
+    ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcessId, GetProcessTimes, HIGH_PRIORITY_CLASS,
+    IsProcessCritical, OpenProcess, PROCESS_CREATION_FLAGS,
     GetProcessInformation, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, PROCESS_ACCESS_RIGHTS,
     PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_INFORMATION,
     PROCESS_QUERY_LIMITED_INFORMATION,
@@ -152,6 +153,77 @@ pub fn set_efficiency_all(targets: &[ProcKey], on: bool) -> KillReport {
     report
 }
 
+/// The priority classes the user can pick, as Task Manager's "Set priority" lists them. Real-time is left out on
+/// purpose: a program at real-time priority can starve the mouse, the keyboard and this window, and a task manager
+/// that offers it is one click from a frozen machine; Windows gives High to a program that asks without the right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Priority {
+    Idle,
+    BelowNormal,
+    Normal,
+    AboveNormal,
+    High,
+}
+
+impl Priority {
+    /// In the order the menu lists them, lowest first.
+    pub const ALL: [Priority; 5] =
+        [Priority::Idle, Priority::BelowNormal, Priority::Normal, Priority::AboveNormal, Priority::High];
+
+    fn class(self) -> PROCESS_CREATION_FLAGS {
+        match self {
+            Priority::Idle => IDLE_PRIORITY_CLASS,
+            Priority::BelowNormal => BELOW_NORMAL_PRIORITY_CLASS,
+            Priority::Normal => NORMAL_PRIORITY_CLASS,
+            Priority::AboveNormal => ABOVE_NORMAL_PRIORITY_CLASS,
+            Priority::High => HIGH_PRIORITY_CLASS,
+        }
+    }
+
+    /// The class a process's base priority (what `SystemProcessInformation` reports) stands for: 4 is idle, 6 below
+    /// normal, 8 normal, 10 above normal and 13 high. Real-time (24) and anything else is `None`.
+    pub fn from_base(base: i32) -> Option<Priority> {
+        match base {
+            4 => Some(Priority::Idle),
+            6 => Some(Priority::BelowNormal),
+            8 => Some(Priority::Normal),
+            10 => Some(Priority::AboveNormal),
+            13 => Some(Priority::High),
+            _ => None,
+        }
+    }
+}
+
+/// Sets a process's priority class. The same checks as ending it: the PID still belongs to the process the snapshot
+/// saw, and Windows' own critical processes are left alone.
+pub fn set_priority(target: ProcKey, priority: Priority) -> Result<(), KillError> {
+    if target.pid <= 4 {
+        return Err(KillError::Protected);
+    }
+    let h = open_with(target.pid, PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION)?;
+    check_identity(&h, target)?;
+    unsafe { SetPriorityClass(h.0, priority.class()) }.map_err(|e| {
+        if e.code() == ERROR_ACCESS_DENIED.to_hresult() {
+            KillError::AccessDenied
+        } else {
+            KillError::Other(e.message())
+        }
+    })
+}
+
+/// `ended` counts the processes changed.
+pub fn set_priority_all(targets: &[ProcKey], priority: Priority) -> KillReport {
+    let mut report = KillReport::default();
+    for t in targets {
+        match set_priority(*t, priority) {
+            Ok(()) => report.ended += 1,
+            Err(KillError::Gone | KillError::Reused) => report.already_gone += 1,
+            Err(e) => report.failed.push((*t, e)),
+        }
+    }
+    report
+}
+
 /// Whether a process is in efficiency mode: EcoQoS asked for. `None` where Windows can't say: reading the state
 /// is refused on Windows 10 (E_INVALIDARG), though setting it works. Only worth asking about processes at idle
 /// base priority (the collector reads that for every process anyway), so this opens a handful of processes a second.
@@ -259,6 +331,76 @@ mod tests {
         assert_eq!(set_efficiency(ProcKey { pid: child.id(), start_time: 1 }, true), Err(KillError::Reused));
         child.kill().unwrap();
         let _ = child.wait();
+    }
+
+    fn spawn_sleeper() -> (std::process::Child, ProcKey) {
+        let child = std::process::Command::new("cmd")
+            .args(["/c", "ping -n 30 127.0.0.1 >nul"])
+            .spawn()
+            .unwrap();
+        let start_time = crate::win::sysproc::processes(&mut Vec::new())
+            .unwrap()
+            .into_iter()
+            .find(|p| p.pid == child.id())
+            .unwrap()
+            .create_time;
+        let key = ProcKey { pid: child.id(), start_time };
+        (child, key)
+    }
+
+    fn class_of(pid: u32) -> u32 {
+        let h = open_with(pid, PROCESS_QUERY_LIMITED_INFORMATION).unwrap();
+        unsafe { windows::Win32::System::Threading::GetPriorityClass(h.0) }
+    }
+
+    #[test]
+    fn every_priority_can_be_set_and_is_checked_first() {
+        let (mut child, key) = spawn_sleeper();
+        for p in Priority::ALL {
+            assert_eq!(set_priority(key, p), Ok(()), "{p:?}");
+            assert_eq!(class_of(key.pid), p.class().0, "{p:?}");
+        }
+        assert_eq!(set_priority(ProcKey { pid: key.pid, start_time: 1 }, Priority::Idle), Err(KillError::Reused));
+        assert_eq!(class_of(key.pid), Priority::High.class().0, "a reused PID must be left as it was");
+        assert_eq!(set_priority(ProcKey { pid: 4, start_time: 0 }, Priority::Idle), Err(KillError::Protected));
+        child.kill().unwrap();
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn base_priorities_map_to_the_classes_and_real_time_to_none() {
+        for p in Priority::ALL {
+            let base = match p {
+                Priority::Idle => 4,
+                Priority::BelowNormal => 6,
+                Priority::Normal => 8,
+                Priority::AboveNormal => 10,
+                Priority::High => 13,
+            };
+            assert_eq!(Priority::from_base(base), Some(p));
+        }
+        assert_eq!(Priority::from_base(24), None);
+        assert_eq!(Priority::from_base(0), None);
+    }
+
+    #[test]
+    fn a_batch_ends_what_it_may_and_leaves_the_rest() {
+        let (mut ours, ours_key) = spawn_sleeper();
+        let (mut reused, reused_key) = spawn_sleeper();
+        let targets = [
+            ProcKey { pid: reused_key.pid, start_time: 1 },
+            ProcKey { pid: 4, start_time: 0 },
+            ProcKey { pid: std::process::id(), start_time: 0 },
+            ours_key,
+        ];
+        let report = terminate_all(&targets);
+        assert_eq!((report.ended, report.already_gone), (1, 1));
+        let protected = report.failed.iter().filter(|(_, e)| *e == KillError::Protected).count();
+        assert_eq!((report.failed.len(), protected), (2, 2));
+        assert!(ours.wait().is_ok(), "the matching process ended");
+        assert!(reused.try_wait().unwrap().is_none(), "a process whose PID check failed is still running");
+        reused.kill().unwrap();
+        let _ = reused.wait();
     }
 
     #[test]

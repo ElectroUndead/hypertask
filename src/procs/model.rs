@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::snapshot::{ProcInfo, ProcKey, Snapshot};
+use crate::win::process::Priority;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ViewMode {
@@ -116,6 +117,8 @@ pub struct Row {
     pub net_bps: Option<u64>,
     /// Efficiency mode is on: for a group, in every one of its processes.
     pub efficiency: bool,
+    /// The priority class; for a group the one all its processes share, else `None` (as for real-time).
+    pub priority: Option<Priority>,
     pub depth: u16,
     /// The row can be expanded (it has children / members).
     pub expandable: bool,
@@ -190,6 +193,7 @@ fn proc_row(p: &ProcInfo, depth: u16) -> Row {
         gpu: p.gpu,
         net_bps: p.net_bps,
         efficiency: p.efficiency,
+        priority: Priority::from_base(p.base_priority),
         depth,
         expandable: false,
         expanded: false,
@@ -290,6 +294,27 @@ fn build_tree(snap: &Snapshot, view: &ViewState) -> Vec<Row> {
     out
 }
 
+/// The priority every process of a group has, or `None` when they differ or one has none of the classes.
+fn common_priority(members: &[&ProcInfo]) -> Option<Priority> {
+    let first = Priority::from_base(members.first()?.base_priority)?;
+    members.iter().all(|p| Priority::from_base(p.base_priority) == Some(first)).then_some(first)
+}
+
+/// The processes a set of selected rows stands for, each once and in the rows' order: the batch for End or Priority.
+/// A group stands for all its processes; a heading and a row whose process has already left stand for none. With
+/// `tree` each process brings its descendants, deepest first, so a child is ended before its parent.
+pub fn batch_targets<'a>(snap: &Snapshot, keys: impl IntoIterator<Item = &'a RowKey>, tree: bool) -> Vec<ProcKey> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for key in keys {
+        for root in row_targets(snap, key) {
+            let family = if tree { tree_targets(snap, root) } else { vec![root] };
+            out.extend(family.into_iter().filter(|k| seen.insert(*k)));
+        }
+    }
+    out
+}
+
 /// The group a process belongs to in Apps mode.
 pub fn app_key(p: &ProcInfo) -> String {
     match &p.exe {
@@ -336,6 +361,7 @@ fn build_types(snap: &Snapshot, view: &ViewState) -> Vec<Row> {
                 gpu: members.iter().map(|p| p.gpu).sum::<f32>().min(100.0),
                 net_bps: members.iter().map(|p| p.net_bps).sum(),
                 efficiency: members.iter().all(|p| p.efficiency),
+                priority: common_priority(&members),
                 depth: 0,
                 expandable: true,
                 expanded: !view.filter.is_empty() || view.expanded_apps.contains(&key),
@@ -363,6 +389,7 @@ fn build_types(snap: &Snapshot, view: &ViewState) -> Vec<Row> {
             gpu: 0.0,
             net_bps: None,
             efficiency: false,
+            priority: None,
             depth: 0,
             expandable: false,
             expanded: false,
@@ -462,6 +489,7 @@ mod tests {
             has_window: false,
             windows_component: false,
             efficiency: false,
+            base_priority: 8,
             start_time: start,
             cpu,
             memory: mem,
@@ -696,6 +724,51 @@ mod tests {
             .map(|k| k.pid)
             .collect();
         assert_eq!(pids, vec![4, 3, 2]);
+    }
+
+    fn pids_of(targets: &[ProcKey]) -> Vec<u32> {
+        targets.iter().map(|k| k.pid).collect()
+    }
+
+    #[test]
+    fn a_batch_names_every_process_once_in_the_rows_order() {
+        let s = sample();
+        let key = |i: usize| RowKey::Proc(s.procs[i].key());
+        let group = RowKey::App("c:\\apps\\chrome.exe".into());
+        // a group and one of its own members, then a heading, then a process that has since left
+        let gone = RowKey::Proc(ProcKey { pid: 9, start_time: 1 });
+        let keys = [key(4), group, key(3), RowKey::Section(Kind::App), gone];
+        assert_eq!(pids_of(&batch_targets(&s, &keys, false)), vec![5, 3, 4]);
+        assert!(batch_targets(&s, &[RowKey::Section(Kind::Windows)], false).is_empty());
+    }
+
+    #[test]
+    fn a_batch_with_trees_ends_every_child_before_its_parent() {
+        let s = sample();
+        let keys = [RowKey::Proc(s.procs[2].key()), RowKey::Proc(s.procs[1].key())];
+        // 3's family first, then 2's: 4 and 3 are not named twice, and 2 comes after the children it brought in
+        assert_eq!(pids_of(&batch_targets(&s, &keys, true)), vec![4, 3, 2]);
+        let keys = [RowKey::Proc(s.procs[1].key()), RowKey::Proc(s.procs[2].key())];
+        assert_eq!(pids_of(&batch_targets(&s, &keys, true)), vec![4, 3, 2]);
+    }
+
+    #[test]
+    fn a_group_shows_a_priority_only_when_all_its_processes_share_one() {
+        let mut s = types_sample();
+        let open = |s: &Snapshot| {
+            let mut view = types_view();
+            view.expanded_apps.insert("c:\\apps\\chrome.exe".into());
+            build_rows(s, &view).into_iter().find(|r| matches!(r.key, RowKey::App(_))).unwrap()
+        };
+        assert_eq!(open(&s).priority, Some(Priority::Normal));
+        s.procs[3].base_priority = 4;
+        assert_eq!(open(&s).priority, None);
+        s.procs[2].base_priority = 4;
+        assert_eq!(open(&s).priority, Some(Priority::Idle));
+        // real-time has no entry in the menu
+        s.procs[2].base_priority = 24;
+        s.procs[3].base_priority = 24;
+        assert_eq!(open(&s).priority, None);
     }
 
     #[test]

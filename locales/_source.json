@@ -778,5 +778,83 @@
   "key": "Expand the sidebar",
   "tr": "Expand the sidebar",
   "en": "Expand the sidebar"
+ },
+ {
+  "id": "e68d9f29",
+  "key": "Priority",
+  "tr": "Priority",
+  "en": "Priority"
+ },
+ {
+  "id": "b1dd9521",
+  "key": "Low",
+  "tr": "Low",
+  "en": "Low"
+ },
+ {
+  "id": "c890f625",
+  "key": "Below normal",
+  "tr": "Below normal",
+  "en": "Below normal"
+ },
+ {
+  "id": "58de2772",
+  "key": "Normal",
+  "tr": "Normal",
+  "en": "Normal"
+ },
+ {
+  "id": "7f711ecd",
+  "key": "Above normal",
+  "tr": "Above normal",
+  "en": "Above normal"
+ },
+ {
+  "id": "be0a061d",
+  "key": "High",
+  "tr": "High",
+  "en": "High"
+ },
+ {
+  "id": "bbd3807d",
+  "key": "Could not change the priority of “{name}”: {why}.",
+  "tr": "Could not change the priority of “{name}”: {why}.",
+  "en": "Could not change the priority of “{name}”: {why}."
+ },
+ {
+  "id": "71b51c7d",
+  "key": "Priority changed: {n}",
+  "tr": "Priority changed: {n}",
+  "en": "Priority changed: {n}"
+ },
+ {
+  "id": "ebda8468",
+  "key": "{n} selected",
+  "tr": "{n} selected",
+  "en": "{n} selected"
+ },
+ {
+  "id": "003e5d8d",
+  "key": "End selected tasks",
+  "tr": "End selected tasks",
+  "en": "End selected tasks"
+ },
+ {
+  "id": "a759c9d5",
+  "key": "End the {rows} selected rows ({n} processes in all)?",
+  "tr": "End the {rows} selected rows ({n} processes in all)?",
+  "en": "End the {rows} selected rows ({n} processes in all)?"
+ },
+ {
+  "id": "865e0be8",
+  "key": "End the {rows} selected rows and their child processes ({n} in all)?",
+  "tr": "End the {rows} selected rows and their child processes ({n} in all)?",
+  "en": "End the {rows} selected rows and their child processes ({n} in all)?"
+ },
+ {
+  "id": "19bf7291",
+  "key": "{n} protected processes were left alone.",
+  "tr": "{n} protected processes were left alone.",
+  "en": "{n} protected processes were left alone."
  }
 ]

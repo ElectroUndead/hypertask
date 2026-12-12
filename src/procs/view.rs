@@ -1,29 +1,38 @@
 //! The «Процессы» tab: search, view mode, actions and the table.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use futures::StreamExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
     WindowExt as _, h_flex, v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::model::{RowKey, Sort, ViewMode, row_targets, tree_targets};
-use super::table::{ProcTable, sync_selection};
+use super::model::{RowKey, Sort, ViewMode, batch_targets};
+use super::table::{ProcTable, follow_cursor, sync_selection};
 use crate::icons::IconCache;
 use crate::keys::{self, Back, Layers, Step};
 use crate::look::Look;
 use crate::snapshot::{ProcKey, Snapshot};
 use crate::text;
-use crate::win::process::{KillReport, set_efficiency_all, terminate_all};
+use crate::win::process::{
+    KillError, KillReport, Priority, set_efficiency_all, set_priority_all, terminate_all,
+};
 
-crate::actions!(hypertask, [EndTask, EndTree, OpenLocation, Efficiency, SearchOnline, Properties]);
+crate::actions!(
+    hypertask,
+    [
+        EndTask, EndTree, OpenLocation, Efficiency, SearchOnline, Properties, SelectAll, ExtendUp, ExtendDown,
+        PriorityIdle, PriorityBelowNormal, PriorityNormal, PriorityAboveNormal, PriorityHigh,
+    ]
+);
 
 const CONTEXT: &str = "Processes";
 /// Delete ends the selected process, but never while a text field has the keyboard: there it deletes a letter. (A
@@ -33,6 +42,10 @@ pub const DELETE_CONTEXT: &str = "Processes && !Input";
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("delete", EndTask, Some(DELETE_CONTEXT)),
+        // the same rule as Delete: in the search box these keys belong to the text
+        KeyBinding::new("ctrl-a", SelectAll, Some(DELETE_CONTEXT)),
+        KeyBinding::new("shift-up", ExtendUp, Some(DELETE_CONTEXT)),
+        KeyBinding::new("shift-down", ExtendDown, Some(DELETE_CONTEXT)),
         KeyBinding::new("escape", Back, Some(CONTEXT)),
     ]);
 }
@@ -44,6 +57,23 @@ pub struct ViewChanged {
 }
 
 impl EventEmitter<ViewChanged> for ProcessesView {}
+
+fn priority_action(p: Priority) -> Box<dyn Action> {
+    match p {
+        Priority::Idle => Box::new(PriorityIdle),
+        Priority::BelowNormal => Box::new(PriorityBelowNormal),
+        Priority::Normal => Box::new(PriorityNormal),
+        Priority::AboveNormal => Box::new(PriorityAboveNormal),
+        Priority::High => Box::new(PriorityHigh),
+    }
+}
+
+/// A process's name for a message, or its PID when the snapshot no longer lists it.
+fn name_of(snap: Option<&Snapshot>, k: &ProcKey) -> String {
+    snap.and_then(|s| s.procs.iter().find(|p| p.key() == *k))
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| text::pid_label(k.pid))
+}
 
 pub struct ProcessesView {
     table: Entity<TableState<ProcTable>>,
@@ -67,6 +97,8 @@ impl ProcessesView {
                 .sortable(true)
                 // a click on a header must not paint its whole column as selected
                 .col_selectable(false)
+                // Ctrl and Shift clicks build a set of rows, which the delegate keeps (`ProcTable::selection`)
+                .select_on_modifier_click(false)
         });
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(text::search_placeholder()));
 
@@ -78,13 +110,22 @@ impl ProcessesView {
                 }
             }),
             cx.subscribe(&table, |_, table, ev: &TableEvent, cx| match ev {
+                // The table moved its own selected row: a click, or an arrow key. Following the selection's cursor
+                // (`sync_selection`, after a refresh) says the same thing and must not collapse a set of rows.
                 TableEvent::SelectRow(ix) => table.update(cx, |t, _| {
-                    let key = t.delegate().rows.get(*ix).map(|r| r.key.clone());
-                    t.delegate_mut().selected = key;
+                    let d = t.delegate_mut();
+                    if let Some(key) = d.rows.get(*ix).map(|r| r.key.clone())
+                        && d.selection.cursor() != Some(&key)
+                    {
+                        d.selection.select_only(&key);
+                    }
                 }),
-                // A right-clicked row becomes the selection, so the menu acts on what it shows.
+                // A right-clicked row becomes the selection, so the menu acts on what it shows; one inside a set
+                // of rows leaves the set, and the menu acts on all of it.
                 TableEvent::RightClickedRow(Some(ix)) => table.update(cx, |t, cx| {
-                    if t.selected_row() != Some(*ix) {
+                    let d = t.delegate();
+                    let in_set = d.selection.is_multi() && d.rows.get(*ix).is_some_and(|r| d.selection.contains(&r.key));
+                    if !in_set && t.selected_row() != Some(*ix) {
                         t.set_selected_row(*ix, cx);
                     }
                 }),
@@ -97,7 +138,7 @@ impl ProcessesView {
                     }
                 }),
                 TableEvent::ClearSelection => {
-                    table.update(cx, |t, _| t.delegate_mut().selected = None)
+                    table.update(cx, |t, _| t.delegate_mut().selection.clear())
                 }
                 _ => {}
             }),
@@ -156,7 +197,7 @@ impl ProcessesView {
         let layers = Layers {
             search_text: !search.value().is_empty(),
             search_focused: search.focus_handle(cx).is_focused(window),
-            selection: self.table.read(cx).delegate().selected.is_some(),
+            selection: self.table.read(cx).delegate().selection.cursor().is_some(),
             panel_open: false,
         };
         match keys::escape_step(layers) {
@@ -167,7 +208,7 @@ impl ProcessesView {
             }
             Step::LeaveSearch => self.focus_table(window, cx),
             Step::ClearSelection => self.table.update(cx, |t, cx| {
-                t.delegate_mut().selected = None;
+                t.delegate_mut().selection.clear();
                 t.clear_selection(cx);
             }),
             Step::ClosePanel | Step::Nothing => {}
@@ -203,11 +244,32 @@ impl ProcessesView {
         self.update_table(cx, move |d| d.view.mode = mode);
     }
 
-    /// The processes the selected row stands for and a name to show the user.
-    fn selection(&self, cx: &App) -> Option<(Arc<Snapshot>, RowKey, String)> {
+    /// Ctrl+A.
+    fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        self.table.update(cx, |t, cx| {
+            t.delegate_mut().select_all();
+            follow_cursor(t, cx);
+        });
+    }
+
+    /// Shift+Up and Shift+Down: the selected range grows or shrinks by a row.
+    fn extend(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.table.update(cx, |t, cx| {
+            t.delegate_mut().extend(delta);
+            follow_cursor(t, cx);
+        });
+    }
+
+    /// What the batch bar and the buttons act on: the snapshot, the selected rows' keys in the order shown, and the
+    /// row's name when there is only one.
+    fn picked(&self, cx: &App) -> Option<(Arc<Snapshot>, Vec<RowKey>, String)> {
         let d = self.table.read(cx).delegate();
-        let row = d.selected_row()?;
-        Some((d.snap.clone()?, row.key.clone(), row.name.clone()))
+        let keys: Vec<RowKey> = d.selection.members(d.rows.iter().map(|r| &r.key)).cloned().collect();
+        if keys.is_empty() {
+            return None;
+        }
+        let name = d.selected_row().map(|r| r.name.clone()).unwrap_or_default();
+        Some((d.snap.clone()?, keys, name))
     }
 
     fn end_task(&mut self, _: &EndTask, window: &mut Window, cx: &mut Context<Self>) {
@@ -219,31 +281,25 @@ impl ProcessesView {
     }
 
     fn confirm_end(&mut self, tree: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((snap, key, name)) = self.selection(cx) else {
+        let Some((snap, keys, name)) = self.picked(cx) else {
             return;
         };
-        let roots = row_targets(&snap, &key);
-        let targets: Vec<ProcKey> = if tree {
-            let mut seen = HashSet::new();
-            roots
-                .iter()
-                .flat_map(|r| tree_targets(&snap, *r))
-                .filter(|k| seen.insert(*k))
-                .collect()
-        } else {
-            roots
-        };
+        let targets = batch_targets(&snap, &keys, tree);
         if targets.is_empty() {
-            window.push_notification(Notification::info(text::already_ended(&name)), cx);
+            let note = if keys.len() == 1 { text::already_ended(&name) } else { text::already_ended_all().into() };
+            window.push_notification(Notification::info(note), cx);
             return;
         }
 
-        let title: SharedString = match (&key, tree) {
-            (RowKey::Proc(k), false) => text::confirm_end_process(&name, k.pid),
-            (_, false) => text::confirm_end_app(&name, targets.len()),
-            (_, true) => text::confirm_end_tree(&name, targets.len()),
+        let title: SharedString = match (keys.as_slice(), tree) {
+            ([RowKey::Proc(k)], false) => text::confirm_end_process(&name, k.pid),
+            ([_], false) => text::confirm_end_app(&name, targets.len()),
+            ([_], true) => text::confirm_end_tree(&name, targets.len()),
+            (many, false) => text::confirm_end_selected(many.len(), targets.len()),
+            (many, true) => text::confirm_end_selected_trees(many.len(), targets.len()),
         }
         .into();
+        let batch = keys.len() > 1;
         let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let this = this.clone();
@@ -256,20 +312,20 @@ impl ProcessesView {
                 .ok_variant(ButtonVariant::Danger)
                 .cancel_text(text::cancel())
                 .on_ok(move |_, window, cx| {
-                    let _ = this.update(cx, |this, cx| this.end(targets.clone(), window, cx));
+                    let _ = this.update(cx, |this, cx| this.end(targets.clone(), batch, window, cx));
                     true
                 })
         });
     }
 
-    /// Efficiency mode for the selected process or every process of the selected app: on when it is off, as Task
-    /// Manager's button toggles it.
+    /// Efficiency mode for the selected processes and every process of the selected apps: on unless it is on in all of
+    /// them already, as Task Manager's button toggles it.
     fn efficiency(&mut self, _: &Efficiency, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((snap, key, name)) = self.selection(cx) else {
+        let Some((snap, keys, name)) = self.picked(cx) else {
             return;
         };
-        let on = !self.table.read(cx).delegate().selected_row().is_some_and(|r| r.efficiency);
-        let targets = row_targets(&snap, &key);
+        let on = !self.table.read(cx).delegate().selected_rows().all(|r| r.efficiency);
+        let targets = batch_targets(&snap, &keys, false);
         if targets.is_empty() {
             return;
         }
@@ -277,13 +333,44 @@ impl ProcessesView {
         let job = crate::blocking::run("hypertask-efficiency", move || set_efficiency_all(&targets, on));
         cx.spawn_in(window, async move |_, cx| {
             let Some(report) = job.await else { return };
-            let Some((_, why)) = report.failed.first() else { return };
+            let Some((who, why)) = report.failed.first() else { return };
+            let name = if name.is_empty() { name_of(Some(&snap), who) } else { name };
             let mut msg = text::efficiency_failed(&name, &why.to_string());
             if report.needs_admin() && !elevated {
                 msg += " ";
                 msg += text::restart_as_admin_hint();
             }
             let _ = cx.update(|window, cx| window.push_notification(Notification::error(msg), cx));
+        })
+        .detach();
+    }
+
+    /// Sets the priority class of the selected processes and every process of the selected apps.
+    fn set_priority(&mut self, priority: Priority, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((snap, keys, name)) = self.picked(cx) else {
+            return;
+        };
+        let targets = batch_targets(&snap, &keys, false);
+        if targets.is_empty() {
+            return;
+        }
+        let elevated = self.elevated;
+        let job = crate::blocking::run("hypertask-priority", move || set_priority_all(&targets, priority));
+        cx.spawn_in(window, async move |_, cx| {
+            let Some(report) = job.await else { return };
+            let msg = match report.failed.first() {
+                None => Notification::success(text::priority_set(report.ended)),
+                Some((who, why)) => {
+                    let name = if name.is_empty() { name_of(Some(&snap), who) } else { name };
+                    let mut msg = text::priority_failed(&name, &why.to_string());
+                    if report.needs_admin() && !elevated {
+                        msg += " ";
+                        msg += text::restart_as_admin_hint();
+                    }
+                    Notification::error(msg)
+                }
+            };
+            let _ = cx.update(|window, cx| window.push_notification(msg, cx));
         })
         .detach();
     }
@@ -315,32 +402,48 @@ impl ProcessesView {
         drop(crate::blocking::run("hypertask-properties", move || crate::win::shell::properties(&exe)));
     }
 
-    fn end(&mut self, targets: Vec<ProcKey>, window: &mut Window, cx: &mut Context<Self>) {
+    fn end(&mut self, targets: Vec<ProcKey>, batch: bool, window: &mut Window, cx: &mut Context<Self>) {
         let job = crate::blocking::run("hypertask-end", move || terminate_all(&targets));
         cx.spawn_in(window, async move |this, cx| {
             let Some(report) = job.await else { return };
-            let _ = this.update_in(cx, |this, window, cx| this.report(report, window, cx));
+            let _ = this.update_in(cx, |this, window, cx| this.report(report, batch, window, cx));
         })
         .detach();
     }
 
-    fn report(&mut self, report: KillReport, window: &mut Window, cx: &mut Context<Self>) {
+    /// The result of ending processes in one message. In a batch the processes Windows can't do without (and
+    /// HyperTask itself) are counted as left alone rather than as failures: the user picked a whole list, not them.
+    fn report(&mut self, mut report: KillReport, batch: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let protected = if batch {
+            let before = report.failed.len();
+            report.failed.retain(|(_, e)| *e != KillError::Protected);
+            before - report.failed.len()
+        } else {
+            0
+        };
         let note = if report.failed.is_empty() {
-            if report.ended > 0 {
-                Notification::success(text::ended_count(report.ended))
+            let mut msg = if report.ended > 0 {
+                text::ended_count(report.ended)
+            } else if protected == 0 {
+                text::already_ended_all().into()
             } else {
-                Notification::info(text::already_ended_all())
+                String::new()
+            };
+            if protected > 0 {
+                if !msg.is_empty() {
+                    msg += " ";
+                }
+                msg += &text::left_alone(protected);
+            }
+            if report.ended > 0 {
+                Notification::success(msg)
+            } else {
+                Notification::info(msg)
             }
         } else {
             let snap = self.table.read(cx).delegate().snap.clone();
-            let name_of = |k: &ProcKey| {
-                snap.as_ref()
-                    .and_then(|s| s.procs.iter().find(|p| p.key() == *k))
-                    .map(|p| p.name.clone())
-                    .unwrap_or_else(|| text::pid_label(k.pid))
-            };
             let (first, why) = &report.failed[0];
-            let mut msg = text::could_not_end(&name_of(first), &why.to_string());
+            let mut msg = text::could_not_end(&name_of(snap.as_deref(), first), &why.to_string());
             if report.failed.len() > 1 {
                 msg += " ";
                 msg += &text::still_running(report.failed.len() - 1);
@@ -348,6 +451,10 @@ impl ProcessesView {
             if report.ended > 0 {
                 msg += " ";
                 msg += &text::ended_too(report.ended);
+            }
+            if protected > 0 {
+                msg += " ";
+                msg += &text::left_alone(protected);
             }
             if report.needs_admin() && !self.elevated {
                 msg += " ";
@@ -385,10 +492,17 @@ impl Render for ProcessesView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let d = self.table.read(cx).delegate();
         let mode = d.view.mode;
-        // a section's heading is not a process: nothing to end or change
-        let has_selection = d.selected_row().is_some_and(|r| !matches!(r.key, RowKey::Section(_)));
-        let efficient = d.selected_row().is_some_and(|r| r.efficiency);
+        // a section's heading is not a process: it is never part of the selection
+        let has_selection = !d.selection.is_empty();
+        let multi = d.selection.is_multi();
+        let selected_count = d.selection.len();
+        let efficient = has_selection && d.selected_rows().all(|r| r.efficiency);
         let has_exe = d.selected_row().is_some_and(|r| r.exe.is_some());
+        // the priority the selected rows share, to mark it in the menu
+        let mut priorities = d.selected_rows().map(|r| r.priority);
+        let first = priorities.next().flatten();
+        let priority = first.filter(|p| priorities.all(|q| q == Some(*p)));
+        let text_color = self.look.map_or(cx.theme().foreground, |l| l.palette.text);
 
         let border = self.look.map_or(cx.theme().border, |l| l.palette.border);
         let mode_button = |id: &'static str, label: &'static str, m: ViewMode| {
@@ -411,6 +525,18 @@ impl Render for ProcessesView {
             .on_action(cx.listener(Self::search_online))
             .on_action(cx.listener(Self::properties))
             .on_action(cx.listener(Self::back))
+            .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(|this, _: &ExtendUp, _, cx| this.extend(-1, cx)))
+            .on_action(cx.listener(|this, _: &ExtendDown, _, cx| this.extend(1, cx)))
+            .on_action(cx.listener(|this, _: &PriorityIdle, w, cx| this.set_priority(Priority::Idle, w, cx)))
+            .on_action(cx.listener(|this, _: &PriorityBelowNormal, w, cx| {
+                this.set_priority(Priority::BelowNormal, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PriorityNormal, w, cx| this.set_priority(Priority::Normal, w, cx)))
+            .on_action(cx.listener(|this, _: &PriorityAboveNormal, w, cx| {
+                this.set_priority(Priority::AboveNormal, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PriorityHigh, w, cx| this.set_priority(Priority::High, w, cx)))
             .child(
                 h_flex()
                     .gap_2()
@@ -423,19 +549,46 @@ impl Render for ProcessesView {
                             .prefix(Icon::new(IconName::Search).small())
                             .cleanable(true),
                     )
-                    .child(
-                        // one segmented control: the three views are one choice, not three actions
-                        h_flex()
-                            .gap_0p5()
-                            .p_0p5()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(border)
-                            .child(mode_button("mode-types", text::mode_types(), ViewMode::Types))
-                            .child(mode_button("mode-list", text::mode_list(), ViewMode::List))
-                            .child(mode_button("mode-tree", text::mode_tree(), ViewMode::Tree)),
-                    )
+                    .when(!multi, |bar| {
+                        bar.child(
+                            // one segmented control: the three views are one choice, not three actions
+                            h_flex()
+                                .gap_0p5()
+                                .p_0p5()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(border)
+                                .child(mode_button("mode-types", text::mode_types(), ViewMode::Types))
+                                .child(mode_button("mode-list", text::mode_list(), ViewMode::List))
+                                .child(mode_button("mode-tree", text::mode_tree(), ViewMode::Tree)),
+                        )
+                    })
+                    // with several rows selected the bar is theirs: how many, and what to do with all of them
+                    .when(multi, |bar| {
+                        bar.child(
+                            div()
+                                .px_2()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(text_color)
+                                .child(text::n_selected(selected_count)),
+                        )
+                    })
                     .child(div().flex_1())
+                    .child(
+                        Button::new("priority")
+                            .label(text::priority())
+                            .small()
+                            .ghost()
+                            .dropdown_caret(true)
+                            .disabled(!has_selection)
+                            // highest first, as Task Manager lists them
+                            .dropdown_menu(move |menu, _, _| {
+                                Priority::ALL.iter().rev().fold(menu, |menu: PopupMenu, p| {
+                                    menu.menu_with_check(text::priority_name(*p), priority == Some(*p), priority_action(*p))
+                                })
+                            }),
+                    )
                     .child(
                         Button::new("efficiency")
                             .label(text::efficiency_mode())

@@ -301,6 +301,7 @@ impl Collector {
                 private_bytes: r.private_bytes,
                 pagefile_bytes: r.pagefile_bytes,
                 threads: r.threads,
+                base_priority: r.base_priority,
             });
         }
         self.paths.retain(|k, _| prev.contains_key(k));

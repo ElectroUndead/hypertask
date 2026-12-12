@@ -2,6 +2,7 @@
 //! are listed in `i18n_en.rs` and `locales/_source.json` (a test checks the three agree).
 
 use crate::i18n::{fill, t};
+use crate::win::process::Priority;
 
 pub fn app_name() -> &'static str {
     "HyperTask"
@@ -329,6 +330,48 @@ pub fn properties() -> &'static str {
 
 pub fn efficiency_failed(name: &str, why: &str) -> String {
     fill(t!("Could not change efficiency mode of “{name}”: {why}."), &[("name", name), ("why", why)])
+}
+
+pub fn priority() -> &'static str {
+    t!("Priority")
+}
+/// The names Task Manager gives the priority classes.
+pub fn priority_name(p: Priority) -> &'static str {
+    match p {
+        Priority::Idle => t!("Low"),
+        Priority::BelowNormal => t!("Below normal"),
+        Priority::Normal => t!("Normal"),
+        Priority::AboveNormal => t!("Above normal"),
+        Priority::High => t!("High"),
+    }
+}
+pub fn priority_failed(name: &str, why: &str) -> String {
+    fill(t!("Could not change the priority of “{name}”: {why}."), &[("name", name), ("why", why)])
+}
+pub fn priority_set(n: usize) -> String {
+    fill(t!("Priority changed: {n}"), &[("n", &n.to_string())])
+}
+pub fn n_selected(n: usize) -> String {
+    fill(t!("{n} selected"), &[("n", &n.to_string())])
+}
+pub fn end_selected() -> &'static str {
+    t!("End selected tasks")
+}
+pub fn confirm_end_selected(rows: usize, processes: usize) -> String {
+    fill(
+        t!("End the {rows} selected rows ({n} processes in all)?"),
+        &[("rows", &rows.to_string()), ("n", &processes.to_string())],
+    )
+}
+pub fn confirm_end_selected_trees(rows: usize, processes: usize) -> String {
+    fill(
+        t!("End the {rows} selected rows and their child processes ({n} in all)?"),
+        &[("rows", &rows.to_string()), ("n", &processes.to_string())],
+    )
+}
+/// Appended to a batch's result when Windows' own processes (or HyperTask itself) were in it.
+pub fn left_alone(n: usize) -> String {
+    fill(t!("{n} protected processes were left alone."), &[("n", &n.to_string())])
 }
 
 pub fn col_description() -> &'static str {

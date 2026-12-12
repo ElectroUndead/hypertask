@@ -120,6 +120,16 @@ waits for the old window to close instead of handing the start back to it.
   up. **List** and **Tree** show every process by its file name.
 - End a process, a whole application group, or a process tree. Every one of these asks for confirmation first. The
   `Delete` key ends the selected process.
+- Several rows can be selected: Ctrl+click adds or removes one, Shift+click takes the range from the last plain click
+  (Ctrl+Shift adds it), Shift+Up and Shift+Down grow it, Ctrl+A takes all (not in the search box), Esc clears. The
+  toolbar then shows how many are selected in place of the view switch, and End, End tree, Efficiency and Priority act on
+  all of them; a right click inside the set does the same. A group and one of its own processes in the set count once.
+  A batch leaves Windows' critical processes and HyperTask itself alone and says how many it skipped. gpui-kit's table
+  keeps one selected row of its own; the set lives in the delegate (`select_on_modifier_click(false)`), the table's row
+  following its cursor.
+- Priority (toolbar dropdown, the current class ticked): Low, Below normal, Normal, Above normal, High. Real-time is
+  left out on purpose, as a program at that level can starve the whole interface. Same PID and creation-time check
+  as ending.
 - Before terminating, the PID is checked against the process creation time, so a PID that was reused after the
   snapshot is never terminated by mistake. Critical system processes and HyperTask itself are refused.
 - "Open file location" opens Explorer with the executable selected.

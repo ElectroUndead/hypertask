@@ -47,6 +47,8 @@ pub struct ProcInfo {
     pub private_bytes: u64,
     pub pagefile_bytes: u64,
     pub threads: u32,
+    /// The scheduler's base priority: 4 idle, 6 below normal, 8 normal, 10 above normal, 13 high, 24 real-time.
+    pub base_priority: i32,
 }
 
 impl ProcInfo {
