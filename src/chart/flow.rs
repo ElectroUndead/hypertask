@@ -63,14 +63,6 @@ pub struct Flow {
     frozen: Option<f32>,
 }
 
-impl Drawing {
-    /// A chart that does not move: its line stays where it settles. For a table cell's little chart, which changes
-    /// with each sample and does not flow.
-    pub fn still() -> Self {
-        Self { slide: 0.0, snap: false, widest_step: Rc::default() }
-    }
-}
-
 impl Flow {
     /// A sample came at `now`. The position carries over, so a sample that comes early (the line was 0.2 of a step
     /// from its end) does not make it jump; one that comes late starts from a full step. Never more than one step

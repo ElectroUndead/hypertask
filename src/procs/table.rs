@@ -15,8 +15,7 @@ use super::model::{Row, RowKey, Sort, SortKey, ViewMode, ViewState, build_rows};
 use super::select::Selection;
 use super::trend::{Metric, Trends};
 use super::view::{Efficiency, EndTask, EndTree, OpenLocation, Properties, SearchOnline};
-use crate::chart::flow::Drawing;
-use crate::chart::sparkline::{PathCache, Series, Shape, sparkline};
+use crate::chart::sparkline::{Series, columns};
 use crate::format;
 use crate::icons::IconCache;
 use crate::look::palette::{MetricColors, Palette, metric_colors};
@@ -27,7 +26,7 @@ use crate::text;
 const CELL_PAD: Pixels = px(8.);
 const HEAT_COLUMNS_START: usize = 2;
 /// The width of a cell's little chart.
-const SPARK_W: f32 = 34.;
+const SPARK_W: f32 = 30.;
 
 /// CPU, memory, I/O, GPU and network: the columns whose cells are filled by load.
 fn is_heat_column(col_ix: usize) -> bool {
@@ -87,12 +86,6 @@ const COLUMNS: [ColumnDef; 7] = [
     },
 ];
 
-/// A cell's chart and the paths built for it.
-struct Spark {
-    series: Arc<Series>,
-    cache: PathCache,
-}
-
 /// The charts in the cells are on unless HYPERTASK_SPARKLINES says off, until Settings has the choice.
 fn sparklines_wanted() -> bool {
     !std::env::var("HYPERTASK_SPARKLINES").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "0" | "no" | "false"))
@@ -110,7 +103,7 @@ pub struct ProcTable {
     trends: Trends,
     /// The charts built for the rows drawn since the last snapshot (CPU, memory): a row is drawn many times per
     /// snapshot (scrolling, a moving row), and its chart is built once.
-    sparks: [HashMap<RowKey, Spark>; 2],
+    sparks: [HashMap<RowKey, Arc<Series>>; 2],
     /// The little charts in the CPU and memory cells.
     pub sparklines: bool,
     /// Set from the window's look (`ProcessesView::set_look`).
@@ -253,7 +246,7 @@ impl ProcTable {
     }
 
     /// The chart for a row's CPU or memory cell, built once per snapshot.
-    fn spark(&mut self, row_ix: usize, col_ix: usize) -> Option<(Arc<Series>, PathCache)> {
+    fn spark(&mut self, row_ix: usize, col_ix: usize) -> Option<Arc<Series>> {
         if !self.sparklines {
             return None;
         }
@@ -264,13 +257,11 @@ impl ProcTable {
         };
         let key = &self.rows.get(row_ix)?.key;
         if let Some(s) = self.sparks[slot].get(key) {
-            return Some((s.series.clone(), s.cache.clone()));
+            return Some(s.clone());
         }
         let series = self.trends.series(key, metric)?;
-        let spark = Spark { series: series.clone(), cache: PathCache::default() };
-        let cache = spark.cache.clone();
-        self.sparks[slot].insert(key.clone(), spark);
-        Some((series, cache))
+        self.sparks[slot].insert(key.clone(), series.clone());
+        Some(series)
     }
 
     fn cell_text(&self, row_ix: usize, col_ix: usize) -> String {
@@ -458,7 +449,7 @@ impl TableDelegate for ProcTable {
             }
             // the chart at the left of the cell, the number at its right
             let spark = self.spark(row_ix, col_ix);
-            let line = self.palette.text.opacity(0.55);
+            let line = self.palette.text.opacity(0.4);
             return cell
                 .size_full()
                 .flex()
@@ -467,14 +458,8 @@ impl TableDelegate for ProcTable {
                 .when(spark.is_some(), |el| el.justify_between())
                 .px(CELL_PAD)
                 .when_some(heat::fill(t, self.palette.dark), |el, bg| el.bg(bg))
-                .when_some(spark, |el, (series, cache)| {
-                    el.child(
-                        div()
-                            .w(px(SPARK_W))
-                            .h(px(18.))
-                            .flex_none()
-                            .child(sparkline(series, line, Drawing::still(), cache, Shape::CELL)),
-                    )
+                .when_some(spark, |el, series| {
+                    el.child(div().w(px(SPARK_W)).h(px(18.)).flex_none().child(columns(series, line)))
                 })
                 .child(self.cell_text(row_ix, col_ix))
                 .into_any_element();

@@ -22,8 +22,8 @@ pub struct Series {
     pub span: usize,
 }
 
-/// How a chart is drawn, for the places it is used: the panels' plain line and fill, the strip's tiles whose curve
-/// fades in from the left so the text there stays readable, and the line alone in a table cell.
+/// How a chart is drawn, for the places it is used: the panels' plain line and fill, and the strip's tiles whose curve
+/// fades in from the left so the text there stays readable.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shape {
     /// The area under the line, as the alpha it starts with at the line (it fades to nothing at the bottom); 0 draws
@@ -36,7 +36,6 @@ pub struct Shape {
 impl Shape {
     pub const PANEL: Shape = Shape { fill: 0.4, fade_in: None };
     pub const TILE: Shape = Shape { fill: 0.16, fade_in: Some((0.22, 0.66)) };
-    pub const CELL: Shape = Shape { fill: 0.0, fade_in: None };
 }
 
 /// The built paths of one chart, kept between frames. One per chart on screen: the card of a device and its panel
@@ -66,6 +65,29 @@ pub fn sparkline(series: Arc<Series>, color: Hsla, drawing: Drawing, cache: Path
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 paint(&series, color, &drawing, &cache, shape, bounds, window)
             })
+        },
+    )
+    .size_full()
+}
+
+/// A table cell's chart: one thin column per sample, newest at the right, each as tall as its value. Columns are quads,
+/// not a path: the renderer rasterises every path again each frame, and a table shows thirty or more of these charts.
+pub fn columns(series: Arc<Series>, color: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+            if w <= 0.0 || h <= 0.0 || series.max <= 0.0 || !series.max.is_finite() {
+                return;
+            }
+            let step = w / series.span.max(1) as f32;
+            for (j, v) in series.values.iter().rev().take(series.span).enumerate() {
+                let share = if v.is_finite() { (v / series.max).clamp(0.0, 1.0) } else { 0.0 };
+                // a value of nothing still leaves a hair of a column, so the chart reads as a line along the bottom
+                let tall = (h * share).clamp(1.0, h);
+                let origin = point(bounds.origin.x + px(w - step * (j as f32 + 1.0)), bounds.origin.y + px(h - tall));
+                window.paint_quad(fill(Bounds { origin, size: size(px(step), px(tall)) }, color));
+            }
         },
     )
     .size_full()
