@@ -7,7 +7,7 @@
 //! read that has not come back in `PATIENCE` is given up on (shown as not available, and its slot is free again), and
 //! at most `CAP` answers are kept.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use super::model::Lazy;
@@ -17,6 +17,9 @@ use crate::win::process::Details;
 pub const MAX_IN_FLIGHT: usize = 3;
 pub const PATIENCE: Duration = Duration::from_secs(5);
 pub const CAP: usize = 64;
+/// Reads given up on that have still not returned. Each one is a thread stuck inside Windows that cannot be
+/// reclaimed, so past this many no new read starts and the rest show as not available.
+pub const MAX_STUCK: usize = 8;
 
 #[derive(Debug, Default)]
 pub struct DetailCache {
@@ -25,6 +28,8 @@ pub struct DetailCache {
     order: VecDeque<ProcKey>,
     /// Reads on their way and when each started.
     pending: HashMap<ProcKey, Instant>,
+    /// Reads that were given up on and whose thread has not come back yet.
+    stuck: HashSet<ProcKey>,
 }
 
 impl DetailCache {
@@ -43,9 +48,15 @@ impl DetailCache {
             self.pending.iter().filter(|(_, t)| now.saturating_duration_since(**t) >= PATIENCE).map(|(k, _)| *k).collect();
         for k in late {
             self.pending.remove(&k);
+            self.stuck.insert(k);
             self.remember(k, Lazy::Unavailable);
         }
         if self.done.contains_key(&key) || self.pending.contains_key(&key) || self.pending.len() >= MAX_IN_FLIGHT {
+            return false;
+        }
+        if self.stuck.len() >= MAX_STUCK {
+            // too many threads already hang in Windows calls: answer without starting another one
+            self.remember(key, Lazy::Unavailable);
             return false;
         }
         self.pending.insert(key, now);
@@ -55,6 +66,7 @@ impl DetailCache {
     /// A read came back: `None` when Windows refused it or the process had gone.
     pub fn finished(&mut self, key: ProcKey, answer: Option<Details>) {
         self.pending.remove(&key);
+        self.stuck.remove(&key);
         // a late answer to a read that was given up on is still the better answer
         self.remember(key, answer.map_or(Lazy::Unavailable, Lazy::Ready));
     }
@@ -86,7 +98,7 @@ mod tests {
     // not `super::*`: gpui's glob brings its own `test` macro, which shadows the built-in one
     use std::time::{Duration, Instant};
 
-    use super::{CAP, DetailCache, MAX_IN_FLIGHT, PATIENCE};
+    use super::{CAP, DetailCache, MAX_IN_FLIGHT, MAX_STUCK, PATIENCE};
     use crate::inspector::model::Lazy;
     use crate::snapshot::ProcKey;
     use crate::win::process::Details;
@@ -149,6 +161,25 @@ mod tests {
         // the stuck read answering at last still wins over the give-up
         c.finished(key(0), Some(details("late")));
         assert_eq!(c.get(&key(0)), Lazy::Ready(details("late")));
+    }
+
+    #[test]
+    fn hung_reads_stop_new_ones_once_too_many_threads_are_stuck() {
+        let (mut c, mut t) = (DetailCache::default(), Instant::now());
+        let mut pid = 0;
+        // every round starts a few reads that never come back
+        while c.stuck.len() < MAX_STUCK {
+            c.should_start(key(pid), t);
+            pid += 1;
+            t += PATIENCE;
+        }
+        // nothing starts now, and the process shows as not available instead of loading for ever
+        let started = c.should_start(key(1000), t + PATIENCE);
+        assert!(!started);
+        assert_eq!(c.get(&key(1000)), Lazy::Unavailable);
+        // a stuck thread returning frees one of the places
+        c.finished(key(0), None);
+        assert!(c.should_start(key(1001), t + PATIENCE));
     }
 
     #[test]
