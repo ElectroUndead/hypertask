@@ -19,8 +19,10 @@ mod motion;
 mod perf;
 mod services;
 mod procs;
-mod sidebar;
+mod rail;
 mod snapshot;
+mod state;
+mod statusbar;
 mod text;
 mod win;
 
@@ -60,11 +62,35 @@ fn main() {
             })
             .detach();
 
-            let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
+            // the window where it was last time, if that place is still on a screen
+            let saved = state::load();
+            let screens: Vec<state::Rect> = cx
+                .displays()
+                .iter()
+                .map(|d| {
+                    let b = d.bounds();
+                    state::Rect {
+                        x: f32::from(b.origin.x),
+                        y: f32::from(b.origin.y),
+                        w: f32::from(b.size.width),
+                        h: f32::from(b.size.height),
+                    }
+                })
+                .collect();
+            let place = saved.window.and_then(|w| state::fit(&w, &screens).map(|rect| (rect, w.maximized)));
+            let centered = Bounds::centered(None, size(px(state::DEFAULT_WIDTH), px(state::DEFAULT_HEIGHT)), cx);
+            let window_bounds = match place {
+                Some((r, maximized)) => {
+                    let b = Bounds::new(point(px(r.x), px(r.y)), size(px(r.w), px(r.h)));
+                    if maximized { WindowBounds::Maximized(b) } else { WindowBounds::Windowed(b) }
+                }
+                None => WindowBounds::Windowed(centered),
+            };
             // gpui-kit's title bar draws the caption itself (in the palette's colours) and moves the window
             let base = TitleBar::window_options();
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(window_bounds),
+                window_min_size: Some(size(px(state::MIN_WIDTH), px(state::MIN_HEIGHT))),
                 titlebar: base.titlebar.map(|t| TitlebarOptions {
                     title: Some(text::app_name().into()),
                     ..t
@@ -72,7 +98,7 @@ fn main() {
                 ..base
             };
             let (window, _) = gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| app::TaskManager::new(theme, window, cx))
+                cx.new(|cx| app::TaskManager::new(theme, saved, window, cx))
             })
             .expect("open the main window");
             cx.activate(true);

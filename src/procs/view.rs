@@ -14,7 +14,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 
-use super::model::{RowKey, ViewMode, row_targets, tree_targets};
+use super::model::{RowKey, Sort, ViewMode, row_targets, tree_targets};
 use super::table::{ProcTable, sync_selection};
 use crate::icons::IconCache;
 use crate::keys::{self, Back, Layers, Step};
@@ -37,20 +37,33 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// The view mode or the sort changed: the window keeps them for the next start.
+pub struct ViewChanged {
+    pub mode: ViewMode,
+    pub sort: Sort,
+}
+
+impl EventEmitter<ViewChanged> for ProcessesView {}
+
 pub struct ProcessesView {
     table: Entity<TableState<ProcTable>>,
     search: Entity<InputState>,
     focus: FocusHandle,
     elevated: bool,
     look: Option<Look>,
+    /// The mode and sort last announced with `ViewChanged`.
+    announced: (ViewMode, Sort),
     _subs: Vec<Subscription>,
 }
 
 impl ProcessesView {
-    pub fn new(elevated: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(elevated: bool, view: (ViewMode, Sort), window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (icons, mut icon_rx) = IconCache::new();
         let table = cx.new(|cx| {
-            TableState::new(ProcTable::new(icons), window, cx)
+            let mut delegate = ProcTable::new(icons);
+            // the view of the last run
+            (delegate.view.mode, delegate.view.sort) = view;
+            TableState::new(delegate, window, cx)
                 .sortable(true)
                 // a click on a header must not paint its whole column as selected
                 .col_selectable(false)
@@ -88,6 +101,15 @@ impl ProcessesView {
                 }
                 _ => {}
             }),
+            // The table has no event for a click on a header, so the sort is looked at whenever it changes.
+            cx.observe(&table, |this, table, cx| {
+                let v = &table.read(cx).delegate().view;
+                let now = (v.mode, v.sort);
+                if now != this.announced {
+                    this.announced = now;
+                    cx.emit(ViewChanged { mode: now.0, sort: now.1 });
+                }
+            }),
         ];
 
         cx.spawn(async move |this, cx| {
@@ -111,6 +133,7 @@ impl ProcessesView {
             focus: cx.focus_handle(),
             elevated,
             look: None,
+            announced: view,
             _subs: subs,
         }
     }

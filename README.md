@@ -2,8 +2,8 @@
 
 A task manager for Windows, written in Rust with GPUI (gpui-kit 0.9). The one hard rule: the window never hangs.
 
-It is built as a rustyfiles add-on and looks like rustyfiles: its own title bar, a sidebar with live device cards
-(CPU, memory, disk, network, GPU) and page navigation, and the same palette.
+It is built as a rustyfiles add-on and looks like rustyfiles: its own title bar, a navigation rail, a status bar
+and the same palette.
 
 ## Look
 
@@ -41,19 +41,36 @@ warm-up, one core = 100 %: Off 1.6 %, Power saving 1.9 %, Balanced 8.9 %, Smooth
 moved the charts for a quarter of each second, 3.3 %; minimized 0.2 %. A debug build costs about the same, so the
 time is GPUI's cost of drawing a window, not the chart code.
 
-## Keyboard
+Those figures were taken while the sidebar still had five flowing device cards. The cards are gone (the Now strip of
+the Processes tab will bring charts back), so the Processes tab now has none moving; the Performance tab has them. The
+numbers have not been taken again.
+
+## Window, keyboard and what is kept
+
+The rail on the left has one entry per page, with its icon, name and Ctrl+number; it is 176 px wide, or 52 px with
+icons only (the button at its top; the choice is kept). A window under 900 px wide collapses it on its own and one
+under 720 px turns it into a bar along the bottom. Every entry takes the keyboard (Tab, then Enter or Space). The
+window can't be made smaller than 520 x 420.
+
+The status bar (24 px) has the process, thread and handle counts and the up time on the left; on the right, "Paused"
+while Ctrl is held, the age of the numbers when they are stale, what a collection pass costs and what HyperTask itself
+uses, and the permission it runs with ("Standard" restarts it as administrator when clicked).
 
 | Keys | Does |
 |---|---|
-| Ctrl+1 to Ctrl+9 | the page in sidebar order (a number with no page yet does nothing) |
+| Ctrl+1 to Ctrl+9 | the page in rail order (a number with no page yet does nothing) |
 | Ctrl+Tab, Ctrl+Shift+Tab | the next and the previous page, wrapping around |
 | Ctrl+F, / | the page's search box (a "/" typed in a text field stays a "/") |
 | Esc | one layer off: the search text, then the search box's hold on the keyboard, then the selection (on Performance, the open panel) |
 | Delete | ends the selected process (never while a text field has the keyboard) |
 | hold Ctrl | pauses the numbers while Ctrl is down, after 0.3 s so that a shortcut doesn't flicker them; the charts stand still too, and what comes meanwhile is kept in the history |
 
-Opening a page gives it the keyboard, so Delete, Esc and the arrows work at once. Ctrl+N (Run new task) comes with the
-tray step.
+Ctrl+N (Run new task) comes with the tray step.
+
+What is kept for the next start is in `%LOCALAPPDATA%\HyperTask\state.json` (next to rustyfiles' settings, as
+`hypertask-state.json`, when `RUSTYFILES_CONFIG_DIR` is set): the window's place and size (a place no longer on any
+screen is dropped), the page, the rail, and the Processes view mode and sort. It is written a moment after a change,
+on a thread of its own, and a missing or damaged file means the defaults.
 
 ## Language
 
@@ -123,7 +140,7 @@ closes, and one left behind by a crash is stopped at the next start.
 
 ## Performance tab
 
-Every device at once, each with its last 60 seconds as a chart. Click a panel (or its sidebar card) to open it full
+Every device at once, each with its last 60 seconds as a chart. Click a panel to open it full
 width with details; click again or press Esc to close it.
 
 Each physical disk has its own card and panel, as in Task Manager: "Disk 1 (C:)" with its model, its active time as

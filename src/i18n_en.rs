@@ -128,4 +128,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Received", "Received"),
     ("Sent", "Sent"),
     ("Handles: {n}", "Handles: {n}"),
+    ("Paused", "Paused"),
+    ("Standard", "Standard"),
+    ("Collapse the sidebar", "Collapse the sidebar"),
+    ("Expand the sidebar", "Expand the sidebar"),
 ];

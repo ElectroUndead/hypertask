@@ -20,6 +20,21 @@ pub enum ViewMode {
     Types,
 }
 
+impl ViewMode {
+    /// The name the saved state uses.
+    pub fn key(self) -> &'static str {
+        match self {
+            ViewMode::List => "list",
+            ViewMode::Tree => "tree",
+            ViewMode::Types => "types",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<ViewMode> {
+        [ViewMode::List, ViewMode::Tree, ViewMode::Types].into_iter().find(|m| m.key() == key)
+    }
+}
+
 /// The three sections of the Types view, in their order on screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Kind {
@@ -38,6 +53,28 @@ pub enum SortKey {
     Io,
     Gpu,
     Net,
+}
+
+impl SortKey {
+    const ALL: [SortKey; 7] =
+        [SortKey::Name, SortKey::Pid, SortKey::Cpu, SortKey::Memory, SortKey::Io, SortKey::Gpu, SortKey::Net];
+
+    /// The name the saved state uses.
+    pub fn key(self) -> &'static str {
+        match self {
+            SortKey::Name => "name",
+            SortKey::Pid => "pid",
+            SortKey::Cpu => "cpu",
+            SortKey::Memory => "memory",
+            SortKey::Io => "io",
+            SortKey::Gpu => "gpu",
+            SortKey::Net => "net",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<SortKey> {
+        SortKey::ALL.into_iter().find(|k| k.key() == key)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -402,6 +439,18 @@ pub fn tree_targets(snap: &Snapshot, root: ProcKey) -> Vec<ProcKey> {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn the_saved_names_of_a_view_and_a_sort_read_back() {
+        for m in [ViewMode::List, ViewMode::Tree, ViewMode::Types] {
+            assert_eq!(ViewMode::from_key(m.key()), Some(m));
+        }
+        for k in SortKey::ALL {
+            assert_eq!(SortKey::from_key(k.key()), Some(k));
+        }
+        assert_eq!(ViewMode::from_key("grid"), None);
+        assert_eq!(SortKey::from_key(""), None);
+    }
 
     fn p(pid: u32, parent: Option<u32>, name: &str, start: u64, cpu: f32, mem: u64) -> ProcInfo {
         ProcInfo {

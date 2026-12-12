@@ -754,5 +754,29 @@
   "key": "Handles: {n}",
   "tr": "Handles: {n}",
   "en": "Handles: {n}"
+ },
+ {
+  "id": "de281feb",
+  "key": "Paused",
+  "tr": "Paused",
+  "en": "Paused"
+ },
+ {
+  "id": "0016ab68",
+  "key": "Standard",
+  "tr": "Standard",
+  "en": "Standard"
+ },
+ {
+  "id": "e9702c15",
+  "key": "Collapse the sidebar",
+  "tr": "Collapse the sidebar",
+  "en": "Collapse the sidebar"
+ },
+ {
+  "id": "357e3b5e",
+  "key": "Expand the sidebar",
+  "tr": "Expand the sidebar",
+  "en": "Expand the sidebar"
  }
 ]

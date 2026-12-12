@@ -234,8 +234,9 @@ impl TableDelegate for ProcTable {
         }
         if let Some(key) = def.sort {
             col = col.sortable();
-            if key == Sort::default().key {
-                col = col.ascending();
+            // the header shows the sort of the last run, or the default one
+            if key == self.view.sort.key {
+                col = if self.view.sort.desc { col.descending() } else { col.ascending() };
             }
         }
         col

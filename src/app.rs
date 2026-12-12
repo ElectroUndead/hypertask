@@ -1,4 +1,4 @@
-//! The main window: tabs, the active page and the status bar. It owns the collector's receiving
+//! The main window: the rail, the active page and the status bar. It owns the collector's receiving
 //! end and forwards each snapshot to the pages.
 
 use std::cell::Cell;
@@ -16,18 +16,23 @@ use gpui_kit::*;
 use crate::chart::flow::{ChartMode, Drawing, Flow, Frame};
 use crate::chart::sparkline::PathCache;
 use crate::collector;
-use crate::format;
 use crate::history::{Histories, Reading};
 use crate::keys::{self, Hold, HoldPause};
 use crate::look::rf_settings::ThemePref;
 use crate::look::{self, Look, Sources};
 use crate::perf::{self, PerfState};
-use crate::procs::view::ProcessesView;
-use crate::sidebar::{self, Card, SidebarState};
+use crate::procs::model::{Sort, SortKey, ViewMode};
+use crate::procs::view::{ProcessesView, ViewChanged};
+use crate::rail::{self, RailState};
 use crate::snapshot::Snapshot;
+use crate::state::{self, Rect, SavedSort, SavedWindow, State};
+use crate::statusbar::{self, StatusState};
 use crate::text;
 
-/// The pages of the main area, in sidebar order.
+/// How long after the last change the window's state is written: a drag across the screen is one write.
+const SAVE_DELAY: Duration = Duration::from_millis(600);
+
+/// The pages of the main area, in rail order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Processes,
@@ -61,10 +66,34 @@ impl Page {
             Page::Services => "page-services",
         }
     }
+
+    /// The rail's icon, one of gpui-kit's embedded set.
+    pub fn icon(self) -> &'static str {
+        match self {
+            Page::Processes => "icons/activity.svg",
+            Page::Performance => "icons/gauge.svg",
+            Page::Startup => "icons/rocket.svg",
+            Page::Services => "icons/server-cog.svg",
+        }
+    }
+
+    /// The name the saved state uses, which stays when the label is translated or reworded.
+    pub fn key(self) -> &'static str {
+        match self {
+            Page::Processes => "processes",
+            Page::Performance => "performance",
+            Page::Startup => "startup",
+            Page::Services => "services",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Page> {
+        Page::ALL.into_iter().find(|p| p.key() == key)
+    }
 }
 
-/// A device with its own card in the sidebar and its own panel on the Performance page. Each physical disk is one,
-/// by Windows' number for it, as in Task Manager.
+/// A device with its own panel on the Performance page. Each physical disk is one, by Windows' number for it, as
+/// in Task Manager.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Device {
     Cpu,
@@ -96,7 +125,7 @@ pub fn devices(snap: Option<&Snapshot>) -> Vec<Device> {
     v
 }
 
-/// A device's name on its card and panel: "Disk 1 (C:)" for a disk.
+/// A device's name on its panel: "Disk 1 (C:)" for a disk.
 pub fn device_label(device: Device, snap: Option<&Snapshot>) -> String {
     match device {
         Device::Cpu => text::card_cpu().into(),
@@ -137,9 +166,7 @@ pub struct TaskManager {
     /// Each device's minute for the charts, built when a sample comes and not again until the next: the charts are
     /// drawn up to 60 times a second. While the pages are paused it stays as it was, so the charts stand still too.
     readings: HashMap<Device, Reading>,
-    cards: Vec<Card>,
-    /// The built paths of each device's sidebar chart and of its Performance panel chart.
-    card_caches: HashMap<Device, PathCache>,
+    /// The built paths of each device's Performance panel chart.
     panel_caches: HashMap<Device, PathCache>,
     /// Where the charts' flow stands since the last sample, and how often they are drawn while it goes on.
     flow: Flow,
@@ -155,13 +182,22 @@ pub struct TaskManager {
     /// The pages ignore new snapshots, so the numbers stand still while the user reads them. The histories keep
     /// being fed: the charts and the stored history have no hole when it ends.
     paused: bool,
+    /// The rail shows icons only, by the user's choice.
+    rail_collapsed: bool,
+    /// One focus target per rail entry, in `Page::ALL` order.
+    rail_focus: Vec<FocusHandle>,
     /// Holding Ctrl pauses the pages.
     hold: HoldPause,
+    /// What is kept for the next start: the window as last seen, and the Processes view as last announced.
+    window_state: Option<SavedWindow>,
+    view: (ViewMode, Sort),
+    /// A write of the state is waiting out `SAVE_DELAY`.
+    save_armed: bool,
     _subs: Vec<Subscription>,
 }
 
 impl TaskManager {
-    pub fn new(theme_arg: Option<ThemePref>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(theme_arg: Option<ThemePref>, saved: State, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // the look first: the components created below read gpui-kit's theme. Until the watcher has read rustyfiles'
         // settings, the theme rustyfiles passed is used, so the first frame is already in the right colours.
         let mut sources = Sources::default();
@@ -185,11 +221,21 @@ impl TaskManager {
         cx.observe_window_appearance(window, |this, window, cx| this.refresh_look(window, cx))
             .detach();
 
+        let page = saved.page.as_deref().and_then(Page::from_key).unwrap_or(Page::Processes);
+        let view = (
+            saved.view_mode.as_deref().and_then(ViewMode::from_key).unwrap_or(ViewMode::Types),
+            saved
+                .sort
+                .as_ref()
+                .and_then(|s| SortKey::from_key(&s.key).map(|key| Sort { key, desc: s.desc }))
+                .unwrap_or_default(),
+        );
         let elevated = crate::win::shell::is_elevated();
-        let processes = cx.new(|cx| ProcessesView::new(elevated, window, cx));
+        let processes = cx.new(|cx| ProcessesView::new(elevated, view, window, cx));
         processes.update(cx, |p, cx| p.set_look(&look, cx));
         let services = cx.new(|cx| crate::services::ServicesView::new(elevated, window, cx));
         services.update(cx, |s, cx| s.set_look(&look, cx));
+        services.update(cx, |s, cx| s.set_shown(page == Page::Services, cx));
 
         // the firmware table and the graphics adapters take a moment to read: never on the UI thread
         let hardware = crate::blocking::run("hypertask-hardware", crate::win::hwinfo::read);
@@ -239,7 +285,7 @@ impl TaskManager {
                         && this
                             .last
                             .as_ref()
-                            .is_some_and(|s| is_stale(s.taken.elapsed()))
+                            .is_some_and(|s| statusbar::is_stale(s.taken.elapsed()))
                     {
                         cx.notify();
                     }
@@ -252,6 +298,17 @@ impl TaskManager {
         .detach();
 
         let subs = vec![
+            // the Processes view's mode or sort changed
+            cx.subscribe(&processes, |this, _, ev: &ViewChanged, cx| {
+                this.view = (ev.mode, ev.sort);
+                this.schedule_save(cx);
+            }),
+            // moved or resized: the new place is kept, and the rail may change shape
+            cx.observe_window_bounds(window, |this, window, cx| {
+                this.window_state = Some(window_state(window));
+                this.schedule_save(cx);
+                cx.notify();
+            }),
             // Ctrl released in another window is never seen here: the hold ends with the keyboard
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() && this.hold.lost_focus() {
@@ -260,10 +317,16 @@ impl TaskManager {
             }),
             // a key pressed while Ctrl is down makes it a shortcut, not a hold
             cx.observe_keystrokes(|this, _, _, _| this.hold.key_pressed()),
+            // the last word on the way out: what the debounce hadn't written yet
+            cx.on_release(|this, _| {
+                if let Some(path) = state::path() {
+                    let _ = state::save(&this.current_state(), &path);
+                }
+            }),
         ];
 
         let mut this = Self {
-            page: Page::Processes,
+            page,
             processes,
             services,
             last: None,
@@ -273,8 +336,6 @@ impl TaskManager {
             histories: Histories::default(),
             hardware: None,
             readings: HashMap::new(),
-            cards: Vec::new(),
-            card_caches: HashMap::new(),
             panel_caches: HashMap::new(),
             flow: Flow::default(),
             // Settings > Refresh and Animations will choose; until it exists the environment can, to try a mode
@@ -288,10 +349,15 @@ impl TaskManager {
             expanded: None,
             perf_focus: cx.focus_handle(),
             paused: false,
+            rail_collapsed: saved.rail_collapsed,
+            rail_focus: Page::ALL.iter().map(|_| cx.focus_handle().tab_stop(true)).collect(),
             hold: HoldPause::default(),
+            window_state: Some(window_state(window)),
+            view,
+            save_armed: false,
             _subs: subs,
         };
-        // the cards show "—" from the first frame, before any snapshot
+        // the charts show "—" from the first frame, before any snapshot
         this.rebuild_readings();
         // so the keys of the page act from the first moment
         this.focus_page(window, cx);
@@ -341,7 +407,6 @@ impl TaskManager {
             look::apply(&next, window, cx);
             self.processes.update(cx, |p, cx| p.set_look(&next, cx));
             self.services.update(cx, |s, cx| s.set_look(&next, cx));
-            self.rebuild_cards();
             cx.notify();
         }
     }
@@ -351,6 +416,7 @@ impl TaskManager {
         self.page = page;
         self.services.update(cx, |s, cx| s.set_shown(page == Page::Services, cx));
         self.focus_page(window, cx);
+        self.schedule_save(cx);
         cx.notify();
     }
 
@@ -380,12 +446,44 @@ impl TaskManager {
         }
     }
 
-    /// A sidebar card was clicked: its device on the Performance page.
-    pub fn open_device(&mut self, device: Device, window: &mut Window, cx: &mut Context<Self>) {
-        self.expanded = Some(device);
-        // so Esc closes the panel the card opened
-        window.focus(&self.perf_focus, cx);
-        self.open(Page::Performance, window, cx);
+    pub fn toggle_rail(&mut self, cx: &mut Context<Self>) {
+        self.rail_collapsed = !self.rail_collapsed;
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
+    /// What is kept for the next start.
+    fn current_state(&self) -> State {
+        State {
+            window: self.window_state,
+            page: Some(self.page.key().into()),
+            rail_collapsed: self.rail_collapsed,
+            view_mode: Some(self.view.0.key().into()),
+            sort: Some(SavedSort { key: self.view.1.key.key().into(), desc: self.view.1.desc }),
+        }
+    }
+
+    /// Writes the state a moment after the last change, on a thread of its own: a drag across the screen, or a run
+    /// of page switches, is one write, and the interface never waits for the disk.
+    fn schedule_save(&mut self, cx: &mut Context<Self>) {
+        if self.save_armed {
+            return;
+        }
+        self.save_armed = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAVE_DELAY).await;
+            let _ = this.update(cx, |this, _| {
+                this.save_armed = false;
+                let Some(path) = state::path() else { return };
+                let state = this.current_state();
+                drop(crate::blocking::run("hypertask-state", move || {
+                    if let Err(e) = state::save(&state, &path) {
+                        log::warn!("saving the window state failed: {e}");
+                    }
+                }));
+            });
+        })
+        .detach();
     }
 
     pub fn toggle_panel(&mut self, device: Device, window: &mut Window, cx: &mut Context<Self>) {
@@ -405,32 +503,10 @@ impl TaskManager {
         let devices = devices(self.last.as_deref());
         self.readings = devices.iter().map(|&d| (d, self.histories.reading(d))).collect();
         // a disk taken out leaves its caches behind otherwise
-        self.card_caches.retain(|d, _| devices.contains(d));
         self.panel_caches.retain(|d, _| devices.contains(d));
         for &d in &devices {
-            self.card_caches.entry(d).or_default();
             self.panel_caches.entry(d).or_default();
         }
-        self.rebuild_cards();
-    }
-
-    /// The sidebar's cards from the readings and the look.
-    fn rebuild_cards(&mut self) {
-        let snap = self.last.as_deref();
-        self.cards = devices(snap)
-            .into_iter()
-            .filter_map(|device| {
-                let r = self.readings.get(&device)?;
-                Some(Card {
-                    device,
-                    label: device_label(device, snap).into(),
-                    value: r.value.clone().into(),
-                    color: device_color(device, &self.look.metrics),
-                    chart: r.chart.clone(),
-                    cache: self.card_caches.get(&device).cloned().unwrap_or_default(),
-                })
-            })
-            .collect();
     }
 
     /// Asks for the next frame of the flowing charts, if one is due: the display's next, or one after a wait.
@@ -479,47 +555,22 @@ impl TaskManager {
         })
         .detach();
     }
+}
 
-    fn status_bar(&self) -> AnyElement {
-        let p = self.look.palette;
-        let mut left = h_flex().gap_4();
-        let mut right = h_flex().text_color(p.text_tertiary);
-        match &self.last {
-            None => left = left.child(text::collecting()),
-            Some(s) => {
-                left = left
-                    .child(text::processes_count(s.procs.len()))
-                    .child(text::threads_count(&s.threads.to_string()))
-                    .child(text::handles_count(&s.handles.to_string()));
-                let age = s.taken.elapsed();
-                right = if is_stale(age) && !self.paused {
-                    right
-                        .text_color(self.look.metrics.warm)
-                        .child(text::stale_data(age.as_secs()))
-                } else {
-                    let own = s.procs.iter().find(|p| p.pid == std::process::id());
-                    let usage = own.map(|o| {
-                        text::own_usage(&format::percent(o.cpu), &format::bytes(o.memory))
-                    });
-                    right.child(match usage {
-                        Some(u) => format!("{} · {u}", text::collect_time(s.collect_ms)),
-                        None => text::collect_time(s.collect_ms),
-                    })
-                };
-            }
-        }
-        h_flex()
-            .px_3()
-            .py_1()
-            .gap_4()
-            .border_t_1()
-            .border_color(p.divider)
-            .text_xs()
-            .text_color(p.text_secondary)
-            .child(left)
-            .child(div().flex_1())
-            .child(right)
-            .into_any_element()
+/// Where the window is, as the state keeps it: a maximized window keeps the place it returns to.
+fn window_state(window: &Window) -> SavedWindow {
+    let (b, maximized) = match window.window_bounds() {
+        WindowBounds::Windowed(b) | WindowBounds::Fullscreen(b) => (b, false),
+        WindowBounds::Maximized(b) => (b, true),
+    };
+    SavedWindow {
+        rect: Rect {
+            x: f32::from(b.origin.x),
+            y: f32::from(b.origin.y),
+            w: f32::from(b.size.width),
+            h: f32::from(b.size.height),
+        },
+        maximized,
     }
 }
 
@@ -550,7 +601,7 @@ impl Render for TaskManager {
             Page::Performance => perf::render(
                 PerfState {
                     readings: &self.readings,
-                    drawing: drawing.clone(),
+                    drawing,
                     caches: &self.panel_caches,
                     hardware: self.hardware.as_deref(),
                     snap: self.last.as_deref(),
@@ -569,17 +620,25 @@ impl Render for TaskManager {
                 .child(text::not_built_yet(other.label()))
                 .into_any_element(),
         };
-        let sidebar = sidebar::render(
-            SidebarState {
+        let width = f32::from(window.viewport_size().width);
+        let rail_mode = rail::mode(width, self.rail_collapsed);
+        let rail = rail::render(
+            RailState {
                 page: self.page,
+                mode: rail_mode,
                 elevated: self.elevated,
-                cards: &self.cards,
-                drawing,
+                toggle: width >= rail::COLLAPSE_BELOW,
+                focus: &self.rail_focus,
             },
             &look,
             cx,
         );
-        let status = self.status_bar();
+        let (side, bottom) = if rail_mode == rail::Mode::Bottom { (None, Some(rail)) } else { (Some(rail), None) };
+        let status = statusbar::render(
+            StatusState { snap: self.last.as_deref(), paused: self.paused, elevated: self.elevated },
+            &look,
+            cx,
+        );
         v_flex()
             .size_full()
             .key_context(keys::CONTEXT)
@@ -620,25 +679,24 @@ impl Render for TaskManager {
                     ),
             )
             .child(
-                h_flex().flex_1().min_h_0().child(sidebar).child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .bg(p.content_bg)
-                        .child(div().flex_1().min_h_0().child(page))
-                        .child(status),
-                ),
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .children(side)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .bg(p.content_bg)
+                            .child(div().flex_1().min_h_0().child(page)),
+                    ),
             )
+            .children(bottom)
+            .child(status)
     }
 }
 
-/// Three missed collections in a row: the numbers on screen are old.
-fn is_stale(age: Duration) -> bool {
-    age > collector::INTERVAL * 3
-}
-
-/// Memory in use as a share of physical memory, 0..=100.
 /// The icon (assets/hypertask.ico) at 64 px, as raw BGRA pixels: the build decodes no PNG, and GPUI's RenderImage
 /// takes BGRA in an RGBA container, as the exe icons do (`icons.rs`).
 fn logo() -> Arc<RenderImage> {
@@ -654,12 +712,25 @@ fn logo() -> Arc<RenderImage> {
 #[cfg(test)]
 mod tests {
     // not `super::*`: gpui's glob brings its own `test` macro, which shadows the built-in one
-    use super::{Duration, collector, is_stale};
+    use super::Page;
 
     #[test]
-    fn data_goes_stale_after_three_missed_collections() {
-        assert!(!is_stale(collector::INTERVAL * 3));
-        assert!(is_stale(collector::INTERVAL * 3 + Duration::from_millis(1)));
-        assert!(!is_stale(Duration::ZERO));
+    fn a_saved_page_name_reads_back_and_a_strange_one_does_not() {
+        for page in Page::ALL {
+            assert_eq!(Page::from_key(page.key()), Some(page));
+        }
+        assert_eq!(Page::from_key("history"), None);
+        assert_eq!(Page::from_key(""), None);
+    }
+
+    #[test]
+    fn every_page_has_its_own_name_and_element_id() {
+        for (i, a) in Page::ALL.iter().enumerate() {
+            for b in &Page::ALL[i + 1..] {
+                assert_ne!(a.key(), b.key());
+                assert_ne!(a.id(), b.id());
+                assert_ne!(a.icon(), b.icon());
+            }
+        }
     }
 }

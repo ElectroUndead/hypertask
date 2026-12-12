@@ -214,6 +214,20 @@ pub fn handles_count(value: &str) -> String {
     fill(t!("Handles: {n}"), &[("n", value)])
 }
 
+// Status bar and rail
+pub fn paused() -> &'static str {
+    t!("Paused")
+}
+pub fn standard() -> &'static str {
+    t!("Standard")
+}
+pub fn collapse_rail() -> &'static str {
+    t!("Collapse the sidebar")
+}
+pub fn expand_rail() -> &'static str {
+    t!("Expand the sidebar")
+}
+
 /// The add-on's own cost, shown so its frugality can be checked at a glance.
 pub fn own_usage(cpu: &str, memory: &str) -> String {
     fill(t!("HyperTask: {cpu} CPU, {memory}"), &[("cpu", cpu), ("memory", memory)])
