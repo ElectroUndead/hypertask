@@ -14,7 +14,90 @@ use std::path::PathBuf;
 use crate::snapshot::{ProcInfo, ProcKey, Snapshot};
 use crate::win::{appinfo, netetw, pdh, sysproc};
 
+/// The pace while the window is on screen: a snapshot a second.
 pub const INTERVAL: Duration = Duration::from_secs(1);
+/// The pace while the window is hidden but something still needs the numbers (history, rules, the tray icon).
+const HIDDEN_INTERVAL: Duration = Duration::from_secs(5);
+/// How often a collector that is not collecting looks again whether the window came back, so it is never a second
+/// late by more than this. The look is one cheap `EnumWindows` pass.
+const WAKE_POLL: Duration = Duration::from_secs(1);
+/// The window does not exist yet when the collector starts: it counts as shown for this long, so the first
+/// snapshots are not held back by the window's own start-up.
+const STARTUP_GRACE: Duration = Duration::from_secs(5);
+
+/// How hard the collector works.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tier {
+    /// The window is on screen: every second.
+    Visible,
+    /// Hidden (minimized or closed to the tray), but a feature wants the numbers: every 5 seconds.
+    Hidden,
+    /// Hidden and nothing wants the numbers: no collection at all, only a look for the window.
+    Sleep,
+}
+
+impl Tier {
+    pub fn choose(window_shown: bool, background_need: bool) -> Tier {
+        match (window_shown, background_need) {
+            (true, _) => Tier::Visible,
+            (false, true) => Tier::Hidden,
+            (false, false) => Tier::Sleep,
+        }
+    }
+
+    fn interval(self) -> Option<Duration> {
+        match self {
+            Tier::Visible => Some(INTERVAL),
+            Tier::Hidden => Some(HIDDEN_INTERVAL),
+            Tier::Sleep => None,
+        }
+    }
+}
+
+/// What the collector does next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    /// Collect and publish.
+    Collect,
+    /// Collect and throw the result away: after a sleep the counters' last values are old, so the first pass would
+    /// show an average over the whole sleep as the current load. The pass after it is a proper second.
+    Prime,
+    Wait(Duration),
+}
+
+/// The timing of the collector as a pure state machine, so the tiers can be tested without a window or a clock.
+struct Pacer {
+    started: Instant,
+    last: Option<Instant>,
+    slept: bool,
+}
+
+impl Pacer {
+    fn new(now: Instant) -> Self {
+        Self { started: now, last: None, slept: false }
+    }
+
+    fn step(&mut self, window_shown: bool, background_need: bool, now: Instant) -> Step {
+        let shown = window_shown || now.saturating_duration_since(self.started) < STARTUP_GRACE;
+        let Some(interval) = Tier::choose(shown, background_need).interval() else {
+            self.slept = true;
+            return Step::Wait(WAKE_POLL);
+        };
+        let Some(last) = self.last else {
+            return Step::Collect;
+        };
+        if std::mem::take(&mut self.slept) {
+            return Step::Prime;
+        }
+        let due = last + interval;
+        if now >= due { Step::Collect } else { Step::Wait((due - now).min(WAKE_POLL)) }
+    }
+
+    /// A pass that began at `at` is done (published or primed).
+    fn collected(&mut self, at: Instant) {
+        self.last = Some(at);
+    }
+}
 
 /// Starts the collector thread. The channel holds at most a couple of snapshots: when the UI
 /// falls behind, new snapshots are dropped rather than queued, so it always catches up to
@@ -25,21 +108,32 @@ pub fn spawn() -> mpsc::Receiver<Arc<Snapshot>> {
         .name("hypertask-collector".into())
         .spawn(move || {
             let mut state = Collector::new();
+            let mut pacer = Pacer::new(Instant::now());
             loop {
                 let started = Instant::now();
+                let step = pacer.step(appinfo::own_window_shown(), state.background_need, started);
+                let publish = match step {
+                    Step::Wait(d) => {
+                        thread::sleep(d);
+                        continue;
+                    }
+                    Step::Collect => true,
+                    Step::Prime => false,
+                };
                 // A panic inside one pass (a bug or an odd process) must not kill data collection.
                 match catch_unwind(AssertUnwindSafe(|| state.collect())) {
-                    Ok(snap) => match tx.try_send(Arc::new(snap)) {
+                    Ok(snap) if publish => match tx.try_send(Arc::new(snap)) {
                         Ok(()) => {}
                         Err(e) if e.is_full() => log::debug!("UI is behind, snapshot dropped"),
                         Err(_) => break, // the window is gone
                     },
+                    Ok(_) => log::debug!("window shown again: counters primed"),
                     Err(_) => {
                         log::error!("collection pass panicked; starting over with a fresh state");
                         state = Collector::new();
                     }
                 }
-                thread::sleep(INTERVAL.saturating_sub(started.elapsed()));
+                pacer.collected(started);
             }
         })
         .expect("spawn collector thread");
@@ -61,6 +155,9 @@ struct Collector {
     counters: Option<pdh::Counters>,
     /// The per-process network trace runs: only as administrator.
     net: bool,
+    /// Something (the history store, rules, the tray icon) wants numbers while the window is hidden. Nothing does
+    /// yet: a hidden window then stops the collection altogether.
+    background_need: bool,
 }
 
 impl Collector {
@@ -78,6 +175,7 @@ impl Collector {
                 && netetw::start()
                     .map_err(|e| log::warn!("per-process network traffic: {e}"))
                     .is_ok(),
+            background_need: false,
         }
     }
 
@@ -239,6 +337,89 @@ fn device_summary(d: &pdh::DeviceLoad) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Drives the pacer on a made-up clock for `secs` seconds and counts what it published and primed.
+    fn run(pacer: &mut Pacer, t0: Instant, from: u64, secs: u64, shown: bool, background: bool) -> (u32, u32) {
+        let (mut published, mut primed) = (0, 0);
+        let mut now = t0 + Duration::from_secs(from);
+        let end = now + Duration::from_secs(secs);
+        while now < end {
+            match pacer.step(shown, background, now) {
+                Step::Collect => {
+                    published += 1;
+                    pacer.collected(now);
+                }
+                Step::Prime => {
+                    primed += 1;
+                    pacer.collected(now);
+                }
+                Step::Wait(d) => now += d,
+            }
+            // a pass takes time of its own
+            now += Duration::from_millis(20);
+        }
+        (published, primed)
+    }
+
+    #[test]
+    fn the_tier_follows_the_window_and_the_need() {
+        assert_eq!(Tier::choose(true, false), Tier::Visible);
+        assert_eq!(Tier::choose(true, true), Tier::Visible);
+        assert_eq!(Tier::choose(false, true), Tier::Hidden);
+        assert_eq!(Tier::choose(false, false), Tier::Sleep);
+        assert_eq!(Tier::Visible.interval(), Some(Duration::from_secs(1)));
+        assert_eq!(Tier::Hidden.interval(), Some(Duration::from_secs(5)));
+        assert_eq!(Tier::Sleep.interval(), None);
+    }
+
+    #[test]
+    fn a_shown_window_gets_a_snapshot_about_every_second() {
+        let t0 = Instant::now();
+        let mut p = Pacer::new(t0);
+        let (n, primed) = run(&mut p, t0, 0, 60, true, false);
+        assert!((55..=61).contains(&n), "{n} snapshots in a minute");
+        assert_eq!(primed, 0);
+    }
+
+    #[test]
+    fn a_hidden_window_with_a_need_is_served_every_five_seconds() {
+        let t0 = Instant::now();
+        let mut p = Pacer::new(t0);
+        // past the start-up grace
+        run(&mut p, t0, 0, 10, false, true);
+        let (n, _) = run(&mut p, t0, 10, 60, false, true);
+        assert!((10..=12).contains(&n), "{n} snapshots in a minute");
+    }
+
+    #[test]
+    fn a_hidden_window_with_no_need_collects_nothing_at_all() {
+        let t0 = Instant::now();
+        let mut p = Pacer::new(t0);
+        run(&mut p, t0, 0, 10, false, false);
+        let (n, primed) = run(&mut p, t0, 10, 600, false, false);
+        assert_eq!((n, primed), (0, 0), "an idle hidden window must not read the system");
+    }
+
+    #[test]
+    fn the_window_coming_back_primes_the_counters_then_publishes() {
+        let t0 = Instant::now();
+        let mut p = Pacer::new(t0);
+        run(&mut p, t0, 0, 30, false, false);
+        let (n, primed) = run(&mut p, t0, 30, 5, true, false);
+        assert_eq!(primed, 1);
+        assert!((3..=5).contains(&n), "{n}");
+    }
+
+    #[test]
+    fn the_first_pass_is_not_held_back_and_startup_counts_as_shown() {
+        let t0 = Instant::now();
+        let mut p = Pacer::new(t0);
+        // no window yet, as at start: still collects at once and keeps going through the grace
+        assert_eq!(p.step(false, false, t0), Step::Collect);
+        p.collected(t0);
+        let (n, _) = run(&mut p, t0, 1, 4, false, false);
+        assert!(n >= 3, "{n}");
+    }
 
     #[test]
     fn the_device_summary_names_what_it_read() {

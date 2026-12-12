@@ -136,6 +136,9 @@ pub struct TaskManager {
     /// The Performance panel shown open (full width, with details).
     expanded: Option<Device>,
     perf_focus: FocusHandle,
+    /// The pages ignore new snapshots, so the numbers stand still while the user reads them. The histories keep
+    /// being fed: the charts and the stored history have no hole when it ends.
+    paused: bool,
 }
 
 impl TaskManager {
@@ -187,8 +190,11 @@ impl TaskManager {
         cx.spawn(async move |this, cx| {
             while let Some(snap) = snapshots.next().await {
                 let alive = this.update(cx, |this, cx| {
-                    this.processes.update(cx, |p, cx| p.apply(snap.clone(), cx));
                     this.histories.push(&snap);
+                    if this.paused {
+                        return false;
+                    }
+                    this.processes.update(cx, |p, cx| p.apply(snap.clone(), cx));
                     this.last = Some(snap);
                     this.pushed_at = Some(std::time::Instant::now());
                     cx.notify();
@@ -219,10 +225,12 @@ impl TaskManager {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let alive = this.update(cx, |this, cx| {
-                    if this
-                        .last
-                        .as_ref()
-                        .is_some_and(|s| is_stale(s.taken.elapsed()))
+                    // a paused window holds its last snapshot on purpose: that is not a stall
+                    if !this.paused
+                        && this
+                            .last
+                            .as_ref()
+                            .is_some_and(|s| is_stale(s.taken.elapsed()))
                     {
                         cx.notify();
                     }
@@ -247,6 +255,18 @@ impl TaskManager {
             pushed_at: None,
             expanded: None,
             perf_focus: cx.focus_handle(),
+            paused: false,
+        }
+    }
+
+    /// Freezes the pages on their last snapshot, or lets them follow again. The next snapshot after a resume is at
+    /// most a second away.
+    // Nothing calls it yet: the keyboard step binds hold-Ctrl to it.
+    #[allow(dead_code)]
+    pub fn set_paused(&mut self, paused: bool, cx: &mut Context<Self>) {
+        if self.paused != paused {
+            self.paused = paused;
+            cx.notify();
         }
     }
 
@@ -340,7 +360,7 @@ impl TaskManager {
                     .child(text::threads_count(&s.threads.to_string()))
                     .child(text::handles_count(&s.handles.to_string()));
                 let age = s.taken.elapsed();
-                right = if is_stale(age) {
+                right = if is_stale(age) && !self.paused {
                     right
                         .text_color(self.look.metrics.warm)
                         .child(text::stale_data(age.as_secs()))

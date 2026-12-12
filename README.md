@@ -41,7 +41,7 @@ Without it, Windows' display language is used. A missing text falls back to Engl
 - **The collector** (`src/collector.rs`) is a thread of its own. Once a second it reads every process with one
   `NtQuerySystemInformation(SystemProcessInformation)` call (`src/win/sysproc.rs`) and publishes an immutable
   `Snapshot`. That call needs no handle to any process, so services and elevated programs still show their CPU and
-  memory; only the executable path needs `OpenProcess`, and it is read once per process. The channel holds a single snapshot; when the UI falls behind, new snapshots are dropped
+  memory; only the executable path needs `OpenProcess`, and it is read once per process. While the window is minimized or hidden and nothing needs the numbers in the background, it stops collecting and only looks once a second whether the window is back; the first pass after that is read and dropped, so the load shown is a real second's, not an average over the sleep. The channel holds a single snapshot; when the UI falls behind, new snapshots are dropped
   instead of queued, so the UI always catches up to fresh data.
 - **The UI only draws snapshots.** It never queries the system while rendering.
 - **Blocking calls** (ending processes, opening Explorer, the UAC prompt) each run on a short-lived thread

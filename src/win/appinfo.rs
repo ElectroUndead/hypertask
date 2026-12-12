@@ -10,7 +10,7 @@ use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowThreadProcessId,
-    IsWindowVisible, WS_EX_TOOLWINDOW,
+    IsIconic, IsWindowVisible, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, HSTRING};
 
@@ -82,6 +82,30 @@ pub fn window_pids() -> HashSet<u32> {
         let _ = EnumWindows(Some(each), LPARAM(&mut pids as *mut _ as isize));
     }
     pids
+}
+
+/// This process has a window on screen: visible and not minimized. The collector asks it to decide how hard to
+/// work; `EnumWindows` and these two queries send no message to a window, so a hung window cannot hold it up.
+pub fn own_window_shown() -> bool {
+    struct Search {
+        pid: u32,
+        found: bool,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let search = unsafe { &mut *(lparam.0 as *mut Search) };
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid == search.pid && unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() } {
+            search.found = true;
+            return false.into(); // one is enough
+        }
+        true.into()
+    }
+    let mut search = Search { pid: std::process::id(), found: false };
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut search as *mut _ as isize));
+    }
+    search.found
 }
 
 fn switchable(hwnd: HWND) -> bool {
