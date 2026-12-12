@@ -41,9 +41,12 @@ warm-up, one core = 100 %: Off 1.6 %, Power saving 1.9 %, Balanced 8.9 %, Smooth
 moved the charts for a quarter of each second, 3.3 %; minimized 0.2 %. A debug build costs about the same, so the
 time is GPUI's cost of drawing a window, not the chart code.
 
-Those figures were taken while the sidebar still had five flowing device cards. The cards are gone (the Now strip of
-the Processes tab will bring charts back), so the Processes tab now has none moving; the Performance tab has them. The
-numbers have not been taken again.
+Those figures were taken while the sidebar still had five flowing device cards. The cards are gone and the Now strip
+of the Processes tab (below) has five flowing tiles again; frames are asked for only on a page that has a chart (the
+Processes tab with its strip open, and Performance), so Services and the rest draw nothing while idle. With the strip
+open, on the debug build, window not in front, 16 logical cores, 30 s after a 15 s warm-up: Balanced 14.8 % of one
+core, Off 2.2 % (the release figures above were lower, 8.9 % and 1.6 %, but with an older tree and a quieter PC; both
+are over the idle budget, which only a window with nothing moving meets).
 
 ## Window, keyboard and what is kept
 
@@ -114,6 +117,16 @@ waits for the old window to close instead of handing the start back to it.
   towards red (full at CPU 25 %, memory 15 % of RAM, I/O 20 MB/s). The number keeps the text colour. The CPU, memory
   and I/O headers carry the machine's total above the name.
 - Search by name or PID prefix.
+- The Now strip above the table: CPU, memory, disk, network and GPU as five tiles, each with its figure, a line of what
+  it means (the processor's speed, memory used of the total, ...), its last minute flowing behind the text and the top
+  of its scale in the corner. A click sorts the table by the tile's column (the disk by I/O); a second click, or the
+  arrow in the tile's corner, opens the device on the Performance tab. A tile with a load of 80 % or more for 3 s turns
+  amber, with a dot beside the figure, and goes back under 77 %. The strip folds away (a spring, 160 ms) when fewer
+  than ten table rows would fit under it. Until Settings has the choice, `HYPERTASK_NOW_STRIP=auto|always|hidden` picks
+  how it is shown. The strip's charts flow in the same mode as the Performance ones.
+- Beside the CPU and memory figures of every row (and of each program's row, its processes added up) a small chart of
+  the last 30 seconds, from the snapshots the table has seen. The memory one starts at the half minute's lowest, so a
+  slow climb shows as a slope. They change once a second and do not flow. `HYPERTASK_SPARKLINES=off` hides them.
 - Views: **By type** (the default, as Windows 11's Task Manager): Apps (programs with a window you can switch to),
   Background processes and Windows processes (programs in the Windows folder, and those whose program can't be read
   unelevated), each program by its own name from its version resource and its processes under one row that adds them

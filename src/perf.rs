@@ -11,7 +11,7 @@ use gpui_kit::*;
 
 use crate::app::{Device, TaskManager, device_color, device_label, devices};
 use crate::chart::flow::Drawing;
-use crate::chart::sparkline::{PathCache, Series, sparkline};
+use crate::chart::sparkline::{PathCache, Series, Shape, sparkline};
 use crate::format;
 use crate::history::{POINTS, Reading};
 use crate::win::hwinfo::Hardware;
@@ -208,7 +208,7 @@ fn padded(values: &[f32]) -> Vec<Point> {
 /// The curve is the own monotone sparkline: AreaChart's only smooth curve (natural) swings below 0 and above 100.
 /// An invisible AreaChart lies on top for the hover tooltip, its points on the same x positions.
 /// A scale's top without a zero fraction: "100%", "5 MB/s", "10 Mbps" (the steps are whole numbers).
-fn whole(s: &str) -> String {
+pub(crate) fn whole(s: &str) -> String {
     s.replace(".0 ", " ").replace(",0 ", " ").replace(".0%", "%")
 }
 
@@ -259,7 +259,7 @@ fn chart(
             div()
                 .absolute()
                 .inset_0()
-                .child(sparkline(series, color, drawing, cache)),
+                .child(sparkline(series, color, drawing, cache, Shape::PANEL)),
         )
         .child(
             div()

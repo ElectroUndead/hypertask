@@ -227,7 +227,14 @@ impl ProcessesView {
     }
 
     pub fn apply(&mut self, snap: Arc<Snapshot>, cx: &mut Context<Self>) {
-        self.update_table(cx, move |d| d.snap = Some(snap));
+        self.update_table(cx, move |d| d.set_snapshot(snap));
+    }
+
+    /// The Now strip's tile asked for this sort. The header's arrow is part of the table's own columns, so they are
+    /// read again.
+    pub fn set_sort(&mut self, sort: Sort, cx: &mut Context<Self>) {
+        self.update_table(cx, move |d| d.view.sort = sort);
+        self.table.update(cx, |t, cx| t.refresh(cx));
     }
 
     fn update_table(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut ProcTable)) {

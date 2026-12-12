@@ -1,5 +1,6 @@
 //! The process table: a `TableDelegate` over the rows built from the latest snapshot.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui_kit::component::menu::PopupMenu;
@@ -12,7 +13,10 @@ use gpui_kit::*;
 use super::heat;
 use super::model::{Row, RowKey, Sort, SortKey, ViewMode, ViewState, build_rows};
 use super::select::Selection;
+use super::trend::{Metric, Trends};
 use super::view::{Efficiency, EndTask, EndTree, OpenLocation, Properties, SearchOnline};
+use crate::chart::flow::Drawing;
+use crate::chart::sparkline::{PathCache, Series, Shape, sparkline};
 use crate::format;
 use crate::icons::IconCache;
 use crate::look::palette::{MetricColors, Palette, metric_colors};
@@ -22,6 +26,8 @@ use crate::text;
 /// The table's own cell padding at its size (gpui-component's `Size::Medium`), kept inside the filled load cells.
 const CELL_PAD: Pixels = px(8.);
 const HEAT_COLUMNS_START: usize = 2;
+/// The width of a cell's little chart.
+const SPARK_W: f32 = 34.;
 
 /// CPU, memory, I/O, GPU and network: the columns whose cells are filled by load.
 fn is_heat_column(col_ix: usize) -> bool {
@@ -51,13 +57,14 @@ const COLUMNS: [ColumnDef; 7] = [
     ColumnDef {
         key: "cpu",
         title: text::col_cpu,
-        width: 90.0,
+        // room for the chart that sits beside the number
+        width: 110.0,
         sort: Some(SortKey::Cpu),
     },
     ColumnDef {
         key: "mem",
         title: text::col_memory,
-        width: 110.0,
+        width: 130.0,
         sort: Some(SortKey::Memory),
     },
     ColumnDef {
@@ -80,6 +87,17 @@ const COLUMNS: [ColumnDef; 7] = [
     },
 ];
 
+/// A cell's chart and the paths built for it.
+struct Spark {
+    series: Arc<Series>,
+    cache: PathCache,
+}
+
+/// The charts in the cells are on unless HYPERTASK_SPARKLINES says off, until Settings has the choice.
+fn sparklines_wanted() -> bool {
+    !std::env::var("HYPERTASK_SPARKLINES").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "0" | "no" | "false"))
+}
+
 pub struct ProcTable {
     pub snap: Option<Arc<Snapshot>>,
     pub view: ViewState,
@@ -88,6 +106,13 @@ pub struct ProcTable {
     /// selected row follows the selection's cursor (`sync_selection`).
     pub selection: Selection,
     pub icons: IconCache,
+    /// Half a minute of every process's CPU and memory, for the charts in the cells.
+    trends: Trends,
+    /// The charts built for the rows drawn since the last snapshot (CPU, memory): a row is drawn many times per
+    /// snapshot (scrolling, a moving row), and its chart is built once.
+    sparks: [HashMap<RowKey, Spark>; 2],
+    /// The little charts in the CPU and memory cells.
+    pub sparklines: bool,
     /// Set from the window's look (`ProcessesView::set_look`).
     pub palette: Palette,
     pub metrics: MetricColors,
@@ -102,9 +127,19 @@ impl ProcTable {
             rows: Vec::new(),
             selection: Selection::default(),
             icons,
+            trends: Trends::default(),
+            sparks: [HashMap::new(), HashMap::new()],
+            sparklines: sparklines_wanted(),
             palette: Palette::dark(None),
             metrics: metric_colors(true),
         }
+    }
+
+    /// A new snapshot: the rows are built from it by `rebuild`.
+    pub fn set_snapshot(&mut self, snap: Arc<Snapshot>) {
+        self.trends.push(&snap);
+        self.sparks.iter_mut().for_each(HashMap::clear);
+        self.snap = Some(snap);
     }
 
     pub fn rebuild(&mut self) {
@@ -215,6 +250,27 @@ impl ProcTable {
                 .map(|(rx, tx)| format::bits((rx + tx) * 8)),
             _ => None,
         }
+    }
+
+    /// The chart for a row's CPU or memory cell, built once per snapshot.
+    fn spark(&mut self, row_ix: usize, col_ix: usize) -> Option<(Arc<Series>, PathCache)> {
+        if !self.sparklines {
+            return None;
+        }
+        let (metric, slot) = match col_ix {
+            2 => (Metric::Cpu, 0),
+            3 => (Metric::Memory, 1),
+            _ => return None,
+        };
+        let key = &self.rows.get(row_ix)?.key;
+        if let Some(s) = self.sparks[slot].get(key) {
+            return Some((s.series.clone(), s.cache.clone()));
+        }
+        let series = self.trends.series(key, metric)?;
+        let spark = Spark { series: series.clone(), cache: PathCache::default() };
+        let cache = spark.cache.clone();
+        self.sparks[slot].insert(key.clone(), spark);
+        Some((series, cache))
     }
 
     fn cell_text(&self, row_ix: usize, col_ix: usize) -> String {
@@ -396,18 +452,31 @@ impl TableDelegate for ProcTable {
             let cell = div()
                 .text_color(self.palette.text)
                 // tabular digits: numbers in a column line up and don't jiggle as they change
-                .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])))
-                .child(self.cell_text(row_ix, col_ix));
+                .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
             if !is_heat_column(col_ix) {
-                return cell.into_any_element();
+                return cell.child(self.cell_text(row_ix, col_ix)).into_any_element();
             }
+            // the chart at the left of the cell, the number at its right
+            let spark = self.spark(row_ix, col_ix);
+            let line = self.palette.text.opacity(0.55);
             return cell
                 .size_full()
                 .flex()
                 .items_center()
-                .justify_end()
+                .when(spark.is_none(), |el| el.justify_end())
+                .when(spark.is_some(), |el| el.justify_between())
                 .px(CELL_PAD)
                 .when_some(heat::fill(t, self.palette.dark), |el, bg| el.bg(bg))
+                .when_some(spark, |el, (series, cache)| {
+                    el.child(
+                        div()
+                            .w(px(SPARK_W))
+                            .h(px(18.))
+                            .flex_none()
+                            .child(sparkline(series, line, Drawing::still(), cache, Shape::CELL)),
+                    )
+                })
+                .child(self.cell_text(row_ix, col_ix))
                 .into_any_element();
         }
         let Some(row) = self.rows.get(row_ix).cloned() else {

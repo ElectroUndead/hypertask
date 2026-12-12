@@ -856,5 +856,35 @@
   "key": "{n} protected processes were left alone.",
   "tr": "{n} protected processes were left alone.",
   "en": "{n} protected processes were left alone."
+ },
+ {
+  "id": "aeba40c4",
+  "key": "Disk",
+  "tr": "Disk",
+  "en": "Disk"
+ },
+ {
+  "id": "9c7564a1",
+  "key": "↓ {rx}  ↑ {tx}",
+  "tr": "↓ {rx}  ↑ {tx}",
+  "en": "↓ {rx}  ↑ {tx}"
+ },
+ {
+  "id": "25d682d2",
+  "key": "{used} graphics memory",
+  "tr": "{used} graphics memory",
+  "en": "{used} graphics memory"
+ },
+ {
+  "id": "c409e280",
+  "key": "Sort the table by {name}",
+  "tr": "Sort the table by {name}",
+  "en": "Sort the table by {name}"
+ },
+ {
+  "id": "7c94bfff",
+  "key": "Open {name} in Performance",
+  "tr": "Open {name} in Performance",
+  "en": "Open {name} in Performance"
  }
 ]

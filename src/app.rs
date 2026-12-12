@@ -20,14 +20,20 @@ use crate::history::{Histories, Reading};
 use crate::keys::{self, Hold, HoldPause};
 use crate::look::rf_settings::ThemePref;
 use crate::look::{self, Look, Sources};
+use crate::motion::clock::Clock;
+use crate::motion::spring::{Motion, Spring};
 use crate::perf::{self, PerfState};
 use crate::procs::model::{Sort, SortKey, ViewMode};
+use crate::procs::strip::{self, Click, Hot, StripMode, StripState, Tile};
 use crate::procs::view::{ProcessesView, ViewChanged};
 use crate::rail::{self, RailState};
 use crate::snapshot::Snapshot;
 use crate::state::{self, Rect, SavedSort, SavedWindow, State};
 use crate::statusbar::{self, StatusState};
 use crate::text;
+
+/// How quickly the strip folds and opens: a critically damped spring, in 150 ms or so.
+const STRIP_SPRING: f64 = 40.0;
 
 /// How long after the last change the window's state is written: a drag across the screen is one write.
 const SAVE_DELAY: Duration = Duration::from_millis(600);
@@ -176,6 +182,13 @@ pub struct TaskManager {
     px_per_step: f32,
     /// A timed frame is on its way; one is enough.
     flow_armed: bool,
+    /// The Now strip above the Processes table: how it is shown, how high it is now (it folds and opens by a spring),
+    /// each tile's built paths, and which tiles have been heavily loaded for a while.
+    strip_mode: StripMode,
+    strip_height: Motion,
+    strip_clock: Clock,
+    strip_caches: HashMap<Tile, PathCache>,
+    hot: [Hot; 5],
     /// The Performance panel shown open (full width, with details).
     expanded: Option<Device>,
     perf_focus: FocusHandle,
@@ -263,6 +276,7 @@ impl TaskManager {
                     this.last = Some(snap);
                     this.flow.arrive(Instant::now());
                     this.rebuild_readings();
+                    this.update_hot(Instant::now());
                     cx.notify();
                 });
                 if alive.is_err() {
@@ -346,6 +360,8 @@ impl TaskManager {
             }),
         ];
 
+        // Settings will choose; until it exists the environment can, to try a mode
+        let strip_mode = std::env::var("HYPERTASK_NOW_STRIP").ok().and_then(|v| StripMode::from_name(&v)).unwrap_or_default();
         let mut this = Self {
             page,
             processes,
@@ -367,6 +383,11 @@ impl TaskManager {
             widest_step: Rc::default(),
             px_per_step: 3.0,
             flow_armed: false,
+            strip_mode,
+            strip_height: Motion::at(Spring::critical(STRIP_SPRING), strip::wanted_height(strip_mode, f32::from(window.viewport_size().height))),
+            strip_clock: Clock::new(),
+            strip_caches: Tile::ALL.iter().map(|t| (*t, PathCache::default())).collect(),
+            hot: Default::default(),
             expanded: None,
             perf_focus: cx.focus_handle(),
             paused: false,
@@ -507,6 +528,33 @@ impl TaskManager {
         .detach();
     }
 
+    /// A click on a tile of the Now strip: the table is sorted by its column, or, when it already is, the device opens
+    /// on the Performance page.
+    pub fn tile_clicked(&mut self, tile: Tile, window: &mut Window, cx: &mut Context<Self>) {
+        match strip::click(self.view.1, tile) {
+            Click::Sort(sort) => self.processes.update(cx, |p, cx| p.set_sort(sort, cx)),
+            Click::Open => self.open_device(tile.device(self.last.as_deref()), window, cx),
+        }
+    }
+
+    /// The Performance page with the device's panel open.
+    pub fn open_device(&mut self, device: Device, window: &mut Window, cx: &mut Context<Self>) {
+        self.expanded = Some(device);
+        self.open(Page::Performance, window, cx);
+    }
+
+    /// Tells each tile of the strip how loaded its device is, for the amber a long heavy load earns.
+    fn update_hot(&mut self, now: Instant) {
+        let h = &self.histories;
+        let disk = match Tile::Disk.device(self.last.as_deref()) {
+            Device::Disk(n) => h.disks.get(&n).and_then(|d| d.last()),
+            _ => None,
+        };
+        for (tile, value) in [(Tile::Cpu, h.cpu.last()), (Tile::Memory, h.mem.last()), (Tile::Disk, disk), (Tile::Gpu, h.gpu.last())] {
+            self.hot[tile.index()].update(value, now);
+        }
+    }
+
     pub fn toggle_panel(&mut self, device: Device, window: &mut Window, cx: &mut Context<Self>) {
         self.expanded = (self.expanded != Some(device)).then_some(device);
         // Esc closes the open panel: the page needs the keyboard focus for that
@@ -610,13 +658,52 @@ impl Render for TaskManager {
         if step > 0.0 {
             self.px_per_step = step;
         }
-        self.drive_flow(mode, now, window, cx);
+        // The Now strip folds away when fewer than ten rows would fit under it, and opens again by a spring.
+        let animate = self.motion(cx) && self.page == Page::Processes;
+        self.strip_clock.tick(now);
+        let clock = self.strip_clock.now();
+        let want = strip::wanted_height(self.strip_mode, f32::from(window.viewport_size().height));
+        self.strip_height.set_target(want, clock, animate);
+        let strip_h = self.strip_height.value(clock);
+        if animate && self.strip_height.running(clock) {
+            window.request_animation_frame();
+        }
+        // the charts are drawn, and frames asked for, only where one is on screen
+        let charts_shown = match self.page {
+            Page::Performance => true,
+            Page::Processes => strip_h > 0.5,
+            _ => false,
+        };
+        if charts_shown {
+            self.drive_flow(mode, now, window, cx);
+        }
         let look = self.look;
         let p = look.palette;
         let page = match self.page {
             // cached: the flowing charts redraw the window every frame, and the tables, which haven't changed, are
             // then taken from the previous frame instead of laid out again
-            Page::Processes => self.processes.clone().cached(StyleRefinement::default().size_full()).into_any_element(),
+            Page::Processes => {
+                let strip = (strip_h > 0.5).then(|| {
+                    strip::render(
+                        StripState {
+                            snap: self.last.as_deref(),
+                            readings: &self.readings,
+                            caches: &self.strip_caches,
+                            drawing: drawing.clone(),
+                            sort: self.view.1,
+                            height: strip_h,
+                            hot: std::array::from_fn(|i| self.hot[i].on()),
+                        },
+                        &look,
+                        cx,
+                    )
+                });
+                v_flex()
+                    .size_full()
+                    .children(strip)
+                    .child(div().flex_1().min_h_0().child(self.processes.clone().cached(StyleRefinement::default().size_full())))
+                    .into_any_element()
+            }
             Page::Services => self.services.clone().cached(StyleRefinement::default().size_full()).into_any_element(),
             // built only while open: a hidden page does no work
             Page::Performance => perf::render(

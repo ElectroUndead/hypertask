@@ -145,4 +145,9 @@ pub const EN: &[(&str, &str)] = &[
     ("End the {rows} selected rows ({n} processes in all)?", "End the {rows} selected rows ({n} processes in all)?"),
     ("End the {rows} selected rows and their child processes ({n} in all)?", "End the {rows} selected rows and their child processes ({n} in all)?"),
     ("{n} protected processes were left alone.", "{n} protected processes were left alone."),
+    ("Disk", "Disk"),
+    ("↓ {rx}  ↑ {tx}", "↓ {rx}  ↑ {tx}"),
+    ("{used} graphics memory", "{used} graphics memory"),
+    ("Sort the table by {name}", "Sort the table by {name}"),
+    ("Open {name} in Performance", "Open {name} in Performance"),
 ];

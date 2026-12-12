@@ -1,5 +1,7 @@
 pub mod heat;
 pub mod model;
 pub mod select;
+pub mod strip;
 pub mod table;
+pub mod trend;
 pub mod view;

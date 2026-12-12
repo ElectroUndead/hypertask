@@ -533,3 +533,21 @@ pub fn unit_ghz() -> &'static str {
 pub fn per_second() -> &'static str {
     t!("/s")
 }
+
+// Now strip
+pub fn tile_disk() -> &'static str {
+    t!("Disk")
+}
+/// A tile's line for the network: "↓ 1.2 Mbps  ↑ 80 Kbps".
+pub fn tile_net(rx: &str, tx: &str) -> String {
+    fill(t!("↓ {rx}  ↑ {tx}"), &[("rx", rx), ("tx", tx)])
+}
+pub fn tile_gpu_memory(used: &str) -> String {
+    fill(t!("{used} graphics memory"), &[("used", used)])
+}
+pub fn tile_sort_tip(name: &str) -> String {
+    fill(t!("Sort the table by {name}"), &[("name", name)])
+}
+pub fn tile_open_tip(name: &str) -> String {
+    fill(t!("Open {name} in Performance"), &[("name", name)])
+}

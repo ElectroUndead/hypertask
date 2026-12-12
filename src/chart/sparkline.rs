@@ -11,13 +11,32 @@ use gpui_kit::*;
 
 use super::flow::Drawing;
 use super::monotone::monotone;
-use crate::history::POINTS;
 
-/// One chart's data: the minute, oldest first, and the top of the scale (100 for percent).
+/// One chart's data: the values, oldest first, and the top of the scale (100 for percent).
 #[derive(Debug, PartialEq)]
 pub struct Series {
     pub values: Vec<f32>,
     pub max: f32,
+    /// How many points the chart's width holds: a full chart has this many, and a shorter history grows in from the
+    /// right. A minute for the big charts (`POINTS`), half of it for a table cell's.
+    pub span: usize,
+}
+
+/// How a chart is drawn, for the places it is used: the panels' plain line and fill, the strip's tiles whose curve
+/// fades in from the left so the text there stays readable, and the line alone in a table cell.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shape {
+    /// The area under the line, as the alpha it starts with at the line (it fades to nothing at the bottom); 0 draws
+    /// no area.
+    pub fill: f32,
+    /// The line is faded in from nothing at the first share of the width to full at the second.
+    pub fade_in: Option<(f32, f32)>,
+}
+
+impl Shape {
+    pub const PANEL: Shape = Shape { fill: 0.4, fade_in: None };
+    pub const TILE: Shape = Shape { fill: 0.16, fade_in: Some((0.22, 0.66)) };
+    pub const CELL: Shape = Shape { fill: 0.0, fade_in: None };
 }
 
 /// The built paths of one chart, kept between frames. One per chart on screen: the card of a device and its panel
@@ -40,12 +59,12 @@ struct Built {
 /// Fills its parent. The newest point sits at the right edge once settled, so a history shorter than a minute grows
 /// in from the right. `drawing.slide` is the share of a step the line has still to move left: the line is drawn that
 /// far to the right of its settled place, and what leaves the chart is clipped.
-pub fn sparkline(series: Arc<Series>, color: Hsla, drawing: Drawing, cache: PathCache) -> impl IntoElement {
+pub fn sparkline(series: Arc<Series>, color: Hsla, drawing: Drawing, cache: PathCache, shape: Shape) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                paint(&series, color, &drawing, &cache, bounds, window)
+                paint(&series, color, &drawing, &cache, shape, bounds, window)
             })
         },
     )
@@ -57,6 +76,7 @@ fn paint(
     color: Hsla,
     drawing: &Drawing,
     cache: &PathCache,
+    shape: Shape,
     bounds: Bounds<Pixels>,
     window: &mut Window,
 ) {
@@ -77,16 +97,28 @@ fn paint(
     }
     let dx = f32::from(bounds.origin.x) + shift;
     let dy = f32::from(bounds.origin.y);
-    let fade = linear_gradient(
-        180.,
-        linear_color_stop(Hsla { a: 0.4, ..color }, 0.),
-        linear_color_stop(Hsla { a: 0.0, ..color }, 1.),
-    );
-    if let Some(area) = &built.area {
+    if shape.fill > 0.0
+        && let Some(area) = &built.area
+    {
+        let fade = linear_gradient(
+            180.,
+            linear_color_stop(Hsla { a: shape.fill, ..color }, 0.),
+            linear_color_stop(Hsla { a: 0.0, ..color }, 1.),
+        );
         window.paint_path(moved(area, dx, dy), fade);
     }
     if let Some(line) = &built.line {
-        window.paint_path(moved(line, dx, dy), color);
+        // a line that fades in from the left is a horizontal gradient over the line's own bounds, which are the
+        // chart's width once its history is a full one
+        let paint: Background = match shape.fade_in {
+            Some((from, to)) => linear_gradient(
+                90.,
+                linear_color_stop(Hsla { a: 0.0, ..color }, from),
+                linear_color_stop(color, to),
+            ),
+            None => color.into(),
+        };
+        window.paint_path(moved(line, dx, dy), paint);
     }
 }
 
@@ -115,7 +147,7 @@ fn build(series: &Arc<Series>, (w, full_h): (f32, f32)) -> Option<Built> {
     let inset = 1.0;
     let h = full_h - 2.0 * inset;
     let bottom = inset + h;
-    let step = w / (POINTS - 1) as f32;
+    let step = w / (series.span.max(2) - 1) as f32;
     let points: Vec<(f32, f32)> = values
         .iter()
         .enumerate()

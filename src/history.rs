@@ -162,7 +162,7 @@ impl Histories {
         };
         Reading {
             value: h.last().map_or_else(|| crate::text::NO_VALUE.into(), fmt),
-            chart: h.last().is_some().then(|| Arc::new(Series { values: h.iter().collect(), max: top })),
+            chart: h.last().is_some().then(|| Arc::new(Series { values: h.iter().collect(), max: top, span: POINTS })),
             fmt,
         }
     }
