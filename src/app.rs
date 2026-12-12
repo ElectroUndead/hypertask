@@ -22,11 +22,14 @@ use crate::look::rf_settings::ThemePref;
 use crate::look::{self, Look, Sources};
 use crate::motion::clock::Clock;
 use crate::motion::spring::{Motion, Spring};
+use crate::palette::search::{Index, ProcAction, Run, ServiceAction};
+use crate::palette::{Palette, PaletteEvent};
 use crate::perf::{self, PerfState};
 use crate::procs::model::{Sort, SortKey, ViewMode};
 use crate::procs::strip::{self, Click, Hot, StripMode, StripState, Tile};
-use crate::procs::view::{InspectorChanged, OpenDevice, ProcessesView, ViewChanged};
+use crate::procs::view::{Efficiency, InspectorChanged, OpenDevice, OpenLocation, ProcessesView, SearchOnline, ViewChanged};
 use crate::rail::{self, RailState};
+use crate::registry::{self, Command};
 use crate::snapshot::Snapshot;
 use crate::state::{self, Rect, SavedSort, SavedWindow, State};
 use crate::statusbar::{self, StatusState};
@@ -208,6 +211,11 @@ pub struct TaskManager {
     inspector: (bool, f32),
     /// A write of the state is waiting out `SAVE_DELAY`.
     save_armed: bool,
+    /// The command palette while it is up (it stays a moment after it is dismissed, fading out), and whether it
+    /// chose something: then the chosen action decides where the keyboard goes.
+    palette: Option<Entity<Palette>>,
+    palette_ran: bool,
+    palette_sub: Option<Subscription>,
     _subs: Vec<Subscription>,
 }
 
@@ -412,6 +420,9 @@ impl TaskManager {
             view,
             inspector,
             save_armed: false,
+            palette: None,
+            palette_ran: false,
+            palette_sub: None,
             _subs: subs,
         };
         // the charts show "—" from the first frame, before any snapshot
@@ -470,6 +481,11 @@ impl TaskManager {
 
     /// Shows a page and gives it the keyboard, so its own keys (Delete, Esc, the arrows) act from the first press.
     pub fn open(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        // a page chosen by key or click while the palette is up dismisses it; the page takes the keyboard
+        if let Some(palette) = self.palette.clone() {
+            self.palette_ran = true;
+            palette.update(cx, |p, cx| p.close(cx));
+        }
         self.page = page;
         self.services.update(cx, |s, cx| s.set_shown(page == Page::Services, cx));
         self.focus_page(window, cx);
@@ -500,6 +516,110 @@ impl TaskManager {
     fn go_digit(&mut self, digit: u8, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(page) = keys::page_for_digit(digit) {
             self.open(page, window, cx);
+        }
+    }
+
+    /// What the commands depend on, as the window is now.
+    fn command_context(&self) -> registry::Context {
+        registry::Context {
+            page: self.page,
+            paused: self.paused,
+            rail_collapsed: self.rail_collapsed,
+            details_open: self.inspector.0,
+            elevated: self.elevated,
+        }
+    }
+
+    /// Ctrl+K: opens the command palette, or dismisses it when it is up. It searches what is in memory (the
+    /// commands, the latest snapshot, the services read last), so it opens at once.
+    fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(palette) = self.palette.clone() {
+            palette.update(cx, |p, cx| p.close(cx));
+            return;
+        }
+        let ctx = self.command_context();
+        let commands: Vec<_> =
+            registry::all().into_iter().filter(|c| c.available(&ctx)).map(|c| (c, c.title(&ctx), c.shortcut())).collect();
+        let services = self.services.read(cx).palette_list(cx);
+        let index = Index::build(&commands, self.last.as_deref(), &services);
+        let (look, animate) = (self.look, self.motion(cx));
+        let palette = cx.new(|cx| Palette::new(index, look, animate, window, cx));
+        self.palette_ran = false;
+        self.palette_sub = Some(cx.subscribe_in(&palette, window, |this, _, ev: &PaletteEvent, window, cx| match ev {
+            PaletteEvent::Run(run) => {
+                this.palette_ran = true;
+                // the keyboard goes back to the page first; the action may then take it somewhere else
+                this.focus_page(window, cx);
+                this.run(run.clone(), window, cx);
+            }
+            PaletteEvent::Gone => {
+                this.palette = None;
+                this.palette_sub = None;
+                if !this.palette_ran {
+                    this.focus_page(window, cx);
+                }
+                cx.notify();
+            }
+        }));
+        self.palette = Some(palette);
+        cx.notify();
+    }
+
+    /// Carries out what the palette chose, with the same actions the keys and buttons use.
+    fn run(&mut self, run: Run, window: &mut Window, cx: &mut Context<Self>) {
+        match run {
+            Run::Command(c) => self.run_command(c, window, cx),
+            Run::Process(key, action) => {
+                self.open(Page::Processes, window, cx);
+                // a result for a process that ended since (or whose PID is another process now) finds nothing
+                if !self.processes.update(cx, |p, cx| p.reveal_process(key, window, cx)) {
+                    let msg = text::already_ended(&text::pid_label(key.pid));
+                    window.push_notification(Notification::info(msg), cx);
+                    return;
+                }
+                self.processes.update(cx, |p, cx| match action {
+                    ProcAction::Show => {}
+                    ProcAction::End => p.confirm_end(false, window, cx),
+                    ProcAction::EndTree => p.confirm_end(true, window, cx),
+                    ProcAction::OpenLocation => p.open_location(&OpenLocation, window, cx),
+                    ProcAction::Efficiency => p.efficiency(&Efficiency, window, cx),
+                    ProcAction::SearchOnline => p.search_online(&SearchOnline, window, cx),
+                });
+            }
+            Run::Service(name, action) => {
+                self.open(Page::Services, window, cx);
+                if !self.services.update(cx, |s, cx| s.reveal(&name, window, cx)) {
+                    window.push_notification(Notification::info(text::gone_from_list(&name)), cx);
+                    return;
+                }
+                let act = match action {
+                    ServiceAction::Show => return,
+                    ServiceAction::Start => crate::win::services::Action::Start,
+                    ServiceAction::Stop => crate::win::services::Action::Stop,
+                    ServiceAction::Restart => crate::win::services::Action::Restart,
+                };
+                self.services.update(cx, |s, cx| s.run(act, window, cx));
+            }
+        }
+    }
+
+    fn run_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        match command {
+            Command::Page(page) => self.open(page, window, cx),
+            Command::TogglePause => {
+                let paused = !self.paused;
+                self.set_paused(paused, cx);
+            }
+            Command::ToggleRail => self.toggle_rail(cx),
+            Command::ToggleDetails => {
+                let open = !self.inspector.0;
+                self.processes.update(cx, |p, cx| p.set_inspector(open, window, cx));
+            }
+            Command::FocusSearch => self.focus_search(window, cx),
+            Command::RunAsAdmin => self.relaunch_elevated(window, cx),
+            Command::OpenServicesConsole => {
+                drop(crate::blocking::run("hypertask-services-msc", crate::win::shell::open_services_console));
+            }
         }
     }
 
@@ -775,6 +895,7 @@ impl Render for TaskManager {
         );
         v_flex()
             .size_full()
+            .relative()
             .key_context(keys::CONTEXT)
             .on_action(cx.listener(|this, _: &keys::GoPage1, w, cx| this.go_digit(1, w, cx)))
             .on_action(cx.listener(|this, _: &keys::GoPage2, w, cx| this.go_digit(2, w, cx)))
@@ -794,6 +915,7 @@ impl Render for TaskManager {
                 this.open(prev, w, cx);
             }))
             .on_action(cx.listener(|this, _: &keys::FocusSearch, w, cx| this.focus_search(w, cx)))
+            .on_action(cx.listener(|this, _: &keys::OpenPalette, w, cx| this.toggle_palette(w, cx)))
             .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, _, cx| {
                 this.ctrl_changed(ev.modifiers.control, cx)
             }))
@@ -828,6 +950,8 @@ impl Render for TaskManager {
             )
             .children(bottom)
             .child(status)
+            // over everything, the title bar included
+            .children(self.palette.clone())
     }
 }
 

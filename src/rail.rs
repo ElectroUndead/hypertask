@@ -70,7 +70,10 @@ fn nav_item(page: Page, number: usize, state: &RailState, look: &Look, cx: &mut 
     let active = page == state.page;
     let bottom = state.mode == Mode::Bottom;
     let icons_only = state.mode != Mode::Expanded;
-    let tip = format!("{} (Ctrl+{number})", page.label());
+    let tip = match crate::registry::page_shortcut(page) {
+        Some(key) => format!("{} ({key})", page.label()),
+        None => page.label().to_string(),
+    };
     let ring = ring(look);
     div()
         .id(page.id())

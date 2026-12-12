@@ -347,6 +347,42 @@ impl ProcTable {
         self.selection.retain(&present);
     }
 
+    /// Makes a process visible and selects it alone, for the command palette: the search is cleared, and the group or
+    /// the parent that hides it is opened. False when the process is no longer in the snapshot, so a result for one
+    /// that ended (or whose PID is now another process) selects nothing.
+    pub fn reveal(&mut self, key: crate::snapshot::ProcKey) -> bool {
+        let Some(snap) = self.snap.clone() else {
+            return false;
+        };
+        let Some(at) = snap.procs.iter().position(|p| p.key() == key) else {
+            return false;
+        };
+        self.view.filter.clear();
+        match self.view.mode {
+            ViewMode::List => {}
+            ViewMode::Types => {
+                self.view.expanded_apps.insert(super::model::app_key(&snap.procs[at]));
+            }
+            ViewMode::Tree => {
+                let parents = super::model::real_parents(&snap.procs);
+                let mut cur = at;
+                // the walk is bounded: a parent loop would otherwise never end
+                for _ in 0..snap.procs.len() {
+                    let Some(parent) = parents[cur] else { break };
+                    self.view.collapsed.remove(&snap.procs[parent].key());
+                    cur = parent;
+                }
+            }
+        }
+        self.refresh(Cause::Reset);
+        let row = RowKey::Proc(key);
+        let shown = self.rows.iter().any(|r| r.key == row);
+        if shown {
+            self.selection.select_only(&row);
+        }
+        shown
+    }
+
     pub fn toggle(&mut self, key: &RowKey) {
         match key {
             RowKey::Proc(k) => {
@@ -900,6 +936,39 @@ mod tests {
         for i in 0..=ms / 16 {
             t.tick(base + Duration::from_millis(i * 16));
         }
+    }
+
+    #[test]
+    fn the_palette_reveals_a_process_by_pid_and_start_time_and_clears_the_search() {
+        let mut t = table();
+        feed(&mut t, vec![p(1, 9.0), p(2, 5.0), p(3, 1.0)], Cause::Reset);
+        t.view.filter = "p2".into();
+        t.refresh(Cause::Reset);
+        assert_eq!(pids(&t), vec![2]);
+        let k3 = ProcKey { pid: 3, start_time: 3 };
+        assert!(t.reveal(k3));
+        assert_eq!(pids(&t), vec![1, 2, 3], "the search is gone");
+        assert_eq!(t.selection.cursor(), Some(&key(3)));
+        assert_eq!(t.selection.len(), 1);
+        // PID 3 reused by a newer process: the old result finds nothing and selects nothing
+        feed(&mut t, vec![ProcInfo { start_time: 99, ..p(3, 1.0) }], Cause::Reset);
+        t.selection.clear();
+        assert!(!t.reveal(k3));
+        assert!(t.selection.is_empty());
+    }
+
+    #[test]
+    fn revealing_a_process_inside_a_closed_group_opens_the_group() {
+        let mut t = table();
+        t.view.mode = ViewMode::Types;
+        // two processes of one program: one row for the program, its processes under it
+        let a = ProcInfo { exe: Some(Arc::new(PathBuf::from(r"C:\Apps\same.exe"))), ..p(1, 1.0) };
+        let b = ProcInfo { exe: Some(Arc::new(PathBuf::from(r"C:\Apps\same.exe"))), ..p(2, 2.0) };
+        feed(&mut t, vec![a, b], Cause::Reset);
+        assert!(t.rows.iter().all(|r| !matches!(&r.key, RowKey::Proc(_))), "closed: only the program's row");
+        assert!(t.reveal(ProcKey { pid: 2, start_time: 2 }));
+        assert!(t.rows.iter().any(|r| r.key == key(2)));
+        assert_eq!(t.selection.cursor(), Some(&key(2)));
     }
 
     #[test]

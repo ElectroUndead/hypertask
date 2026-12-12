@@ -280,6 +280,27 @@ impl ProcessesView {
         }
     }
 
+    /// The command palette chose a process: it is selected in the list, with the search cleared and its group opened.
+    /// False when it has ended since.
+    pub fn reveal_process(&mut self, key: ProcKey, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // setting the text from the code sends no change event: the table's filter is cleared by `reveal`
+        self.search.update(cx, |s, cx| s.set_value("", window, cx));
+        let found = self.table.update(cx, |t, cx| {
+            let found = t.delegate_mut().reveal(key);
+            if found {
+                follow_cursor(t, cx);
+                if let Some(ix) = t.selected_row() {
+                    t.scroll_to_row(ix, cx);
+                }
+            }
+            cx.notify();
+            found
+        });
+        self.focus_table(window, cx);
+        cx.notify();
+        found
+    }
+
     /// What the machine is, for the inspector's "This PC" card.
     pub fn set_hardware(&mut self, hardware: Arc<crate::win::hwinfo::Hardware>, cx: &mut Context<Self>) {
         self.hardware = Some(hardware);

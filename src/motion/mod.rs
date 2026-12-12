@@ -11,4 +11,5 @@
 
 pub mod clock;
 pub mod ease;
+pub mod fade;
 pub mod spring;

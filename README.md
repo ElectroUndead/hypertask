@@ -67,11 +67,26 @@ uses, and the permission it runs with ("Standard" restarts it as administrator w
 | Ctrl+1 to Ctrl+9 | the page in rail order (a number with no page yet does nothing) |
 | Ctrl+Tab, Ctrl+Shift+Tab | the next and the previous page, wrapping around |
 | Ctrl+F, / | the page's search box (a "/" typed in a text field stays a "/") |
+| Ctrl+K | the command palette (below) |
 | Esc | one layer off: the search text, then the search box's hold on the keyboard, then the selection (on Performance, the open panel) |
 | Delete | ends the selected process (never while a text field has the keyboard) |
 | hold Ctrl | pauses the numbers while Ctrl is down, after 0.3 s so that a shortcut doesn't flicker them; the charts stand still too, and what comes meanwhile is kept in the history |
 
 Ctrl+N (Run new task) comes with the tray step.
+
+The command palette (Ctrl+K, `src/palette`) is one box that finds a page, a process, a service or an action by a few
+letters: a prefix beats a word start, which beats letters inside a word, which beats letters in order with gaps, and a
+PID typed in full goes first. Up and Down choose, Enter carries it out, Esc closes it. Tab on a process or a service
+lists what can be done with it (show it in its list, End task, End process tree, Location, Efficiency mode, Search
+online; Start, Stop, Restart), and each of these is the action the button or the key already has: choosing one selects
+that very process in the table (the search cleared, its group opened) and runs the table's own action, so End still
+asks first. A process is known by its PID and start time, so a result for one that has ended since finds nothing to
+act on, whatever new process got its PID. It searches what is in memory (the commands, the latest snapshot and the
+services read last, so the services are there once the Services tab has been opened) and never waits on the system.
+`src/registry.rs` is the list of the window's actions that the palette reads and the rail's tooltips take their keys
+from; a page added later adds its commands there. It comes in over 160 ms (at once with Animations off). Not built
+yet: Settings, Startup, History and the other pages' items, Run new task, Export CSV and the other actions of the later
+steps, the shortcut sheet on "?", the first-run tips.
 
 What is kept for the next start is in `%LOCALAPPDATA%\HyperTask\state.json` (next to rustyfiles' settings, as
 `hypertask-state.json`, when `RUSTYFILES_CONFIG_DIR` is set): the window's place and size (a place no longer on any

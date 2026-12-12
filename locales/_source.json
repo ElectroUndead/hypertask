@@ -1072,5 +1072,101 @@
   "key": "Copied to the clipboard",
   "tr": "Copied to the clipboard",
   "en": "Copied to the clipboard"
+ },
+ {
+  "id": "f51ca3b5",
+  "key": "Search commands, processes and services",
+  "tr": "Search commands, processes and services",
+  "en": "Search commands, processes and services"
+ },
+ {
+  "id": "c5dece3e",
+  "key": "Nothing matches “{query}”",
+  "tr": "Nothing matches “{query}”",
+  "en": "Nothing matches “{query}”"
+ },
+ {
+  "id": "3525e811",
+  "key": "↑ ↓ choose · Enter run · Tab actions · Esc close",
+  "tr": "↑ ↓ choose · Enter run · Tab actions · Esc close",
+  "en": "↑ ↓ choose · Enter run · Tab actions · Esc close"
+ },
+ {
+  "id": "e83d9196",
+  "key": "Page",
+  "tr": "Page",
+  "en": "Page"
+ },
+ {
+  "id": "0a77a91f",
+  "key": "Action",
+  "tr": "Action",
+  "en": "Action"
+ },
+ {
+  "id": "0a3d6d1a",
+  "key": "Process",
+  "tr": "Process",
+  "en": "Process"
+ },
+ {
+  "id": "b643c704",
+  "key": "Service",
+  "tr": "Service",
+  "en": "Service"
+ },
+ {
+  "id": "90d63c56",
+  "key": "Show in Processes",
+  "tr": "Show in Processes",
+  "en": "Show in Processes"
+ },
+ {
+  "id": "bfb76429",
+  "key": "Show in Services",
+  "tr": "Show in Services",
+  "en": "Show in Services"
+ },
+ {
+  "id": "d1793a30",
+  "key": "Pause the numbers",
+  "tr": "Pause the numbers",
+  "en": "Pause the numbers"
+ },
+ {
+  "id": "31f06ca0",
+  "key": "Let the numbers move again",
+  "tr": "Let the numbers move again",
+  "en": "Let the numbers move again"
+ },
+ {
+  "id": "dc152062",
+  "key": "Show details",
+  "tr": "Show details",
+  "en": "Show details"
+ },
+ {
+  "id": "8aa23e3f",
+  "key": "Hide details",
+  "tr": "Hide details",
+  "en": "Hide details"
+ },
+ {
+  "id": "804eac5a",
+  "key": "Search this page",
+  "tr": "Search this page",
+  "en": "Search this page"
+ },
+ {
+  "id": "b464e821",
+  "key": "Hold Ctrl",
+  "tr": "Hold Ctrl",
+  "en": "Hold Ctrl"
+ },
+ {
+  "id": "a0fe0d27",
+  "key": "“{name}” is no longer in the list",
+  "tr": "“{name}” is no longer in the list",
+  "en": "“{name}” is no longer in the list"
  }
 ]

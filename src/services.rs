@@ -283,6 +283,38 @@ impl ServicesView {
         }
     }
 
+    /// The services read last, for the command palette: none until the tab has been open once, as the list is read
+    /// only while it is shown.
+    pub fn palette_list(&self, cx: &App) -> Vec<crate::palette::search::ServiceInfo> {
+        self.table
+            .read(cx)
+            .delegate()
+            .all
+            .iter()
+            .map(|s| crate::palette::search::ServiceInfo { name: s.name.clone(), display: s.display.clone(), state: s.state })
+            .collect()
+    }
+
+    /// The command palette chose a service: it is selected in the list, with the search cleared. False when it is
+    /// no longer there.
+    pub fn reveal(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.search.update(cx, |s, cx| s.set_value("", window, cx));
+        let name = name.to_string();
+        self.update_table(cx, |d| {
+            d.filter.clear();
+            d.selected = Some(name);
+        });
+        let found = self.table.update(cx, |t, cx| {
+            let at = t.delegate().selected.as_ref().and_then(|n| t.delegate().rows.iter().position(|s| &s.name == n));
+            if let Some(ix) = at {
+                t.scroll_to_row(ix, cx);
+            }
+            at.is_some()
+        });
+        self.focus_table(window, cx);
+        found
+    }
+
     /// The tab was opened or left.
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         self.shown = shown;
@@ -311,7 +343,7 @@ impl ServicesView {
         self.table.read(cx).delegate().selected_service().cloned()
     }
 
-    fn run(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn run(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.selected(cx) else { return };
         let (name, display) = (s.name.clone(), s.display.clone());
         let elevated = self.elevated;

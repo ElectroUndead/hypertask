@@ -649,3 +649,53 @@ pub fn copy_specs() -> &'static str {
 pub fn copied() -> &'static str {
     t!("Copied to the clipboard")
 }
+
+// Command palette
+pub fn palette_placeholder() -> &'static str {
+    t!("Search commands, processes and services")
+}
+pub fn nothing_matches(query: &str) -> String {
+    fill(t!("Nothing matches “{query}”"), &[("query", query)])
+}
+pub fn palette_hint() -> &'static str {
+    t!("↑ ↓ choose · Enter run · Tab actions · Esc close")
+}
+pub fn tag_page() -> &'static str {
+    t!("Page")
+}
+pub fn tag_action() -> &'static str {
+    t!("Action")
+}
+pub fn tag_process() -> &'static str {
+    t!("Process")
+}
+pub fn tag_service() -> &'static str {
+    t!("Service")
+}
+pub fn show_in_processes() -> &'static str {
+    t!("Show in Processes")
+}
+pub fn show_in_services() -> &'static str {
+    t!("Show in Services")
+}
+pub fn pause_numbers() -> &'static str {
+    t!("Pause the numbers")
+}
+pub fn resume_numbers() -> &'static str {
+    t!("Let the numbers move again")
+}
+pub fn show_details() -> &'static str {
+    t!("Show details")
+}
+pub fn hide_details() -> &'static str {
+    t!("Hide details")
+}
+pub fn search_this_page() -> &'static str {
+    t!("Search this page")
+}
+pub fn hold_ctrl() -> &'static str {
+    t!("Hold Ctrl")
+}
+pub fn gone_from_list(name: &str) -> String {
+    fill(t!("“{name}” is no longer in the list"), &[("name", name)])
+}

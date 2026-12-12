@@ -11,7 +11,7 @@ actions!(
     hypertask_keys,
     [
         GoPage1, GoPage2, GoPage3, GoPage4, GoPage5, GoPage6, GoPage7, GoPage8, GoPage9, NextPage, PrevPage,
-        FocusSearch, Back,
+        FocusSearch, Back, OpenPalette,
     ]
 );
 
@@ -25,6 +25,7 @@ pub enum Key {
     NextPage,
     PrevPage,
     FocusSearch,
+    Palette,
 }
 
 /// Every window-wide binding: the keystroke, the context it works in and what it does. One table, so a test can see
@@ -42,6 +43,7 @@ pub const TABLE: &[(&str, Option<&str>, Key)] = &[
     ("ctrl-tab", None, Key::NextPage),
     ("ctrl-shift-tab", None, Key::PrevPage),
     ("ctrl-f", None, Key::FocusSearch),
+    ("ctrl-k", None, Key::Palette),
     // "/" is a letter in a text field, so it only works where nothing is being typed
     ("/", Some("TaskManager && !Input"), Key::FocusSearch),
 ];
@@ -73,6 +75,7 @@ fn binding(keys: &'static str, context: Option<&'static str>, key: Key) -> KeyBi
         Key::NextPage => KeyBinding::new(keys, NextPage, context),
         Key::PrevPage => KeyBinding::new(keys, PrevPage, context),
         Key::FocusSearch => KeyBinding::new(keys, FocusSearch, context),
+        Key::Palette => KeyBinding::new(keys, OpenPalette, context),
     }
 }
 
