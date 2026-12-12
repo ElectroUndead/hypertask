@@ -14,6 +14,7 @@ mod i18n;
 mod i18n_en;
 mod icons;
 mod look;
+mod motion;
 mod perf;
 mod services;
 mod procs;
