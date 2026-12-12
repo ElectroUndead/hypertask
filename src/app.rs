@@ -173,6 +173,8 @@ impl TaskManager {
         let hardware = crate::blocking::run("hypertask-hardware", crate::win::hwinfo::read);
         cx.spawn(async move |this, cx| {
             if let Some(hw) = hardware.await {
+                let (p, e, lp) = crate::win::hwinfo::class_counts(&hw.cpu.core_classes);
+                log::debug!("processor cores: {p} performance, {e} efficiency, {lp} low-power");
                 let _ = this.update(cx, |this, cx| {
                     this.hardware = Some(Arc::new(hw));
                     cx.notify();

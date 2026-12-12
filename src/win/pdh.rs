@@ -31,8 +31,41 @@ pub struct DiskLoad {
     pub response_ms: f32,
 }
 
+/// One logical processor's load, named as the `Processor Information` counter names it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CoreLoad {
+    pub group: u16,
+    pub index: u16,
+    /// Share of time not idle, 0..=100.
+    pub load: f32,
+}
+
+/// One network adapter's traffic, bytes per second.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NicLoad {
+    /// The counter's name for the adapter (its description, with a few characters Windows swaps for others).
+    pub name: String,
+    pub rx_bps: u64,
+    pub tx_bps: u64,
+}
+
+/// One graphics adapter's memory in use, bytes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GpuMemory {
+    /// The adapter's LUID as the counter writes it ("luid_0x00000000_0x0000d5f1_phys_0").
+    pub adapter: String,
+    pub dedicated: u64,
+    pub shared: u64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DeviceLoad {
+    /// Each logical processor, in (group, index) order; empty until the counter has two samples.
+    pub cores: Vec<CoreLoad>,
+    /// Each network adapter by itself; `net_rx_bps` and `net_tx_bps` are these added up.
+    pub nics: Vec<NicLoad>,
+    /// Each graphics adapter's memory in use.
+    pub gpu_memory: Vec<GpuMemory>,
     /// Each physical disk, by number; empty until the rates have two samples.
     pub disks: Vec<DiskLoad>,
     /// All network adapters together, bytes per second.
@@ -58,6 +91,9 @@ pub struct Counters {
     gpu: Option<PDH_HCOUNTER>,
     cpu_freq: Option<PDH_HCOUNTER>,
     cpu_perf: Option<PDH_HCOUNTER>,
+    core_time: Option<PDH_HCOUNTER>,
+    gpu_dedicated: Option<PDH_HCOUNTER>,
+    gpu_shared: Option<PDH_HCOUNTER>,
 }
 
 // The query is only ever used from the collector thread that made it.
@@ -92,6 +128,9 @@ impl Counters {
             gpu: add(r"\GPU Engine(*)\Utilization Percentage"),
             cpu_freq: add(r"\Processor Information(_Total)\Processor Frequency"),
             cpu_perf: add(r"\Processor Information(_Total)\% Processor Performance"),
+            core_time: add(r"\Processor Information(*)\% Processor Time"),
+            gpu_dedicated: add(r"\GPU Adapter Memory(*)\Dedicated Usage"),
+            gpu_shared: add(r"\GPU Adapter Memory(*)\Shared Usage"),
             query,
         })
     }
@@ -103,15 +142,19 @@ impl Counters {
         let gpu = array(self.gpu);
         let freq = value(self.cpu_freq, 0);
         let perf = value(self.cpu_perf, NOCAP100);
+        let (rx, tx) = (array(self.net_rx), array(self.net_tx));
         DeviceLoad {
+            cores: cores(array(self.core_time)),
+            nics: nics(rx.as_deref(), tx.as_deref()),
+            gpu_memory: gpu_memory(array(self.gpu_dedicated), array(self.gpu_shared)),
             disks: disks(
                 array_with(self.disk_idle, NOCAP100),
                 array(self.disk_read),
                 array(self.disk_write),
                 array(self.disk_response),
             ),
-            net_rx_bps: array(self.net_rx).map(|v| to_u64(v.iter().map(|(_, x)| x).sum())),
-            net_tx_bps: array(self.net_tx).map(|v| to_u64(v.iter().map(|(_, x)| x).sum())),
+            net_rx_bps: rx.map(|v| to_u64(v.iter().map(|(_, x)| x).sum())),
+            net_tx_bps: tx.map(|v| to_u64(v.iter().map(|(_, x)| x).sum())),
             gpu: gpu.as_deref().map(busiest_engine),
             cpu_mhz: freq.zip(perf).map(|(f, p)| (f * p / 100.0).round().max(0.0) as u32),
             gpu_by_pid: gpu.as_deref().map(per_process).unwrap_or_default(),
@@ -221,6 +264,58 @@ fn disks(
     out
 }
 
+/// A `Processor Information` instance name: "<group>,<index>". `_Total` and "<group>,_Total" are sums, not cores.
+fn core_instance(name: &str) -> Option<(u16, u16)> {
+    let (group, index) = name.split_once(',')?;
+    Some((group.parse().ok()?, index.parse().ok()?))
+}
+
+/// The cores in order. A machine has at most a few hundred; the cap keeps a misbehaving counter from growing a list.
+fn cores(instances: Option<Vec<(String, f64)>>) -> Vec<CoreLoad> {
+    let mut out: Vec<CoreLoad> = instances
+        .iter()
+        .flatten()
+        .filter_map(|(name, v)| {
+            let (group, index) = core_instance(name)?;
+            Some(CoreLoad { group, index, load: (*v).clamp(0.0, 100.0) as f32 })
+        })
+        .take(1024)
+        .collect();
+    out.sort_by_key(|c| (c.group, c.index));
+    out
+}
+
+/// The adapters' received and sent counters put together by instance name; an adapter needs its received counter to
+/// be listed (the sent one is 0 when missing). The sum Windows lists as "_Total" does not exist here: callers add up.
+fn nics(rx: Option<&[(String, f64)]>, tx: Option<&[(String, f64)]>) -> Vec<NicLoad> {
+    let sent = |name: &str| {
+        tx.and_then(|v| v.iter().find(|(n, _)| n == name)).map_or(0, |(_, x)| to_u64(*x))
+    };
+    let mut out: Vec<NicLoad> = rx
+        .into_iter()
+        .flatten()
+        .take(256)
+        .map(|(name, v)| NicLoad { name: name.clone(), rx_bps: to_u64(*v), tx_bps: sent(name) })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// Dedicated and shared memory in use per adapter; an adapter needs its dedicated counter to be listed.
+fn gpu_memory(dedicated: Option<Vec<(String, f64)>>, shared: Option<Vec<(String, f64)>>) -> Vec<GpuMemory> {
+    let shared_of = |name: &str| {
+        shared.as_ref().and_then(|v| v.iter().find(|(n, _)| n == name)).map_or(0, |(_, x)| to_u64(*x))
+    };
+    let mut out: Vec<GpuMemory> = dedicated
+        .iter()
+        .flatten()
+        .take(64)
+        .map(|(name, v)| GpuMemory { adapter: name.clone(), dedicated: to_u64(*v), shared: shared_of(name) })
+        .collect();
+    out.sort_by(|a, b| a.adapter.cmp(&b.adapter));
+    out
+}
+
 /// The busiest engine of each process: `pid_<n>_` starts every engine instance's name.
 fn per_process(instances: &[(String, f64)]) -> HashMap<u32, f32> {
     let mut out: HashMap<u32, f32> = HashMap::new();
@@ -280,6 +375,54 @@ mod tests {
     }
 
     #[test]
+    fn core_instances_are_group_and_index() {
+        assert_eq!(core_instance("0,3"), Some((0, 3)));
+        assert_eq!(core_instance("1,12"), Some((1, 12)));
+        assert_eq!(core_instance("_Total"), None);
+        assert_eq!(core_instance("0,_Total"), None);
+        let i = |n: &str, v: f64| (n.to_string(), v);
+        let c = cores(Some(vec![i("0,10", 5.0), i("_Total", 9.0), i("0,2", 150.0), i("0,_Total", 8.0), i("0,3", -1.0)]));
+        assert_eq!(
+            c,
+            vec![
+                CoreLoad { group: 0, index: 2, load: 100.0 },
+                CoreLoad { group: 0, index: 3, load: 0.0 },
+                CoreLoad { group: 0, index: 10, load: 5.0 },
+            ]
+        );
+        assert!(cores(None).is_empty());
+    }
+
+    #[test]
+    fn each_adapter_has_its_own_rates() {
+        let i = |n: &str, v: f64| (n.to_string(), v);
+        let rx = [i("Wi-Fi", 1500.0), i("Ethernet", 20.0)];
+        let tx = [i("Wi-Fi", 300.0)];
+        let n = nics(Some(&rx), Some(&tx));
+        assert_eq!(
+            n,
+            vec![
+                NicLoad { name: "Ethernet".into(), rx_bps: 20, tx_bps: 0 },
+                NicLoad { name: "Wi-Fi".into(), rx_bps: 1500, tx_bps: 300 },
+            ]
+        );
+        assert!(nics(None, Some(&tx)).is_empty());
+    }
+
+    #[test]
+    fn gpu_memory_is_paired_by_adapter() {
+        let i = |n: &str, v: f64| (n.to_string(), v);
+        let m = gpu_memory(
+            Some(vec![i("luid_0x0_0x2_phys_0", 2.0e9), i("luid_0x0_0x1_phys_0", 5.0e8)]),
+            Some(vec![i("luid_0x0_0x2_phys_0", 1.0e8)]),
+        );
+        assert_eq!(m.len(), 2);
+        assert_eq!((m[0].adapter.as_str(), m[0].dedicated, m[0].shared), ("luid_0x0_0x1_phys_0", 500_000_000, 0));
+        assert_eq!((m[1].dedicated, m[1].shared), (2_000_000_000, 100_000_000));
+        assert!(gpu_memory(None, Some(vec![i("x", 1.0)])).is_empty());
+    }
+
+    #[test]
     fn a_second_sample_gives_values() {
         let mut c = Counters::open().expect("PDH");
         let first = c.sample();
@@ -288,6 +431,8 @@ mod tests {
         let s = c.sample();
         assert!(!s.disks.is_empty());
         assert!(s.net_rx_bps.is_some());
+        assert!(!s.cores.is_empty(), "no per-core counters");
+        assert!(s.cores.iter().all(|c| (0.0..=100.0).contains(&c.load)));
         assert!(s.cpu_mhz.is_some_and(|m| m > 100), "{:?}", s.cpu_mhz);
     }
 }

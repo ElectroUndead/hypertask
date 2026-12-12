@@ -96,6 +96,7 @@ impl Collector {
         let commit = sysproc::commit_and_cache();
         let windows = appinfo::window_pids();
         let net = self.net.then(netetw::take);
+        log::debug!("{}", device_summary(&devices));
 
         // I/O counters are totals; turn the difference since the previous pass into a rate.
         let now = Instant::now();
@@ -218,9 +219,42 @@ impl Collector {
     }
 }
 
+/// One line of what the widened device counters read, for a debug log: the busiest core, each adapter's rates and
+/// the graphics memory in use. Built only when debug logging is on (`log::debug!` evaluates its arguments lazily).
+fn device_summary(d: &pdh::DeviceLoad) -> String {
+    let busiest = d.cores.iter().max_by(|a, b| a.load.total_cmp(&b.load));
+    let mut s = format!("{} cores", d.cores.len());
+    if let Some(c) = busiest {
+        s += &format!(", busiest {},{} at {:.0} %", c.group, c.index, c.load);
+    }
+    for n in &d.nics {
+        s += &format!("; nic {} rx {} tx {} B/s", n.name, n.rx_bps, n.tx_bps);
+    }
+    for m in &d.gpu_memory {
+        s += &format!("; gpu {} {} B dedicated, {} B shared", m.adapter, m.dedicated, m.shared);
+    }
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_device_summary_names_what_it_read() {
+        use crate::win::pdh::{CoreLoad, DeviceLoad, GpuMemory, NicLoad};
+        assert_eq!(device_summary(&DeviceLoad::default()), "0 cores");
+        let d = DeviceLoad {
+            cores: vec![CoreLoad { group: 0, index: 0, load: 3.0 }, CoreLoad { group: 0, index: 5, load: 80.0 }],
+            nics: vec![NicLoad { name: "Wi-Fi".into(), rx_bps: 10, tx_bps: 2 }],
+            gpu_memory: vec![GpuMemory { adapter: "luid_a".into(), dedicated: 7, shared: 1 }],
+            ..Default::default()
+        };
+        assert_eq!(
+            device_summary(&d),
+            "2 cores, busiest 0,5 at 80 %; nic Wi-Fi rx 10 tx 2 B/s; gpu luid_a 7 B dedicated, 1 B shared"
+        );
+    }
 
     #[test]
     #[ignore = "diagnostic: prints live data"]

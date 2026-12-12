@@ -85,6 +85,28 @@ pub struct Histories {
     /// Bits per second, received + sent.
     pub net: History,
     pub gpu: History,
+    // The four below are drawn by the Performance rework (core tiles, per-adapter and graphics-memory charts); they
+    // are kept from now on so those charts start with a full minute.
+    /// Each logical processor's load, in the order of `DeviceLoad::cores`.
+    #[allow(dead_code)]
+    pub cores: Vec<History>,
+    /// Each network adapter's minute, by the counter's name for it.
+    #[allow(dead_code)]
+    pub nics: std::collections::HashMap<String, NicHistory>,
+    /// Graphics memory in use, bytes, all adapters together.
+    #[allow(dead_code)]
+    pub gpu_dedicated: History,
+    #[allow(dead_code)]
+    pub gpu_shared: History,
+}
+
+/// One adapter's received and sent bits per second.
+#[derive(Clone, Debug, Default)]
+pub struct NicHistory {
+    #[allow(dead_code)]
+    pub rx: History,
+    #[allow(dead_code)]
+    pub tx: History,
 }
 
 impl Histories {
@@ -104,6 +126,26 @@ impl Histories {
         }
         if let Some(v) = d.gpu {
             self.gpu.push(v);
+        }
+        // a first pass has no per-core values yet; a changed core count (a core taken offline) starts the lists over
+        if !d.cores.is_empty() {
+            if self.cores.len() != d.cores.len() {
+                self.cores = vec![History::default(); d.cores.len()];
+            }
+            for (h, c) in self.cores.iter_mut().zip(&d.cores) {
+                h.push(c.load);
+            }
+        }
+        for nic in &d.nics {
+            let h = self.nics.entry(nic.name.clone()).or_default();
+            h.rx.push(nic.rx_bps.saturating_mul(8) as f32);
+            h.tx.push(nic.tx_bps.saturating_mul(8) as f32);
+        }
+        // an adapter taken out leaves the list
+        self.nics.retain(|n, _| d.nics.iter().any(|nic| nic.name == *n));
+        if !d.gpu_memory.is_empty() {
+            self.gpu_dedicated.push(d.gpu_memory.iter().map(|m| m.dedicated).sum::<u64>() as f32);
+            self.gpu_shared.push(d.gpu_memory.iter().map(|m| m.shared).sum::<u64>() as f32);
         }
     }
 
@@ -183,6 +225,56 @@ mod tests {
         assert!(h.reading(Device::Disk(7)).chart.is_none());
         h.net.push(10.0);
         assert_eq!(h.reading(Device::Network).chart.unwrap().1, NET_FLOOR as f32);
+    }
+
+    fn snapshot_with(devices: crate::win::pdh::DeviceLoad) -> Snapshot {
+        Snapshot {
+            taken: std::time::Instant::now(),
+            procs: Vec::new(),
+            threads: 0,
+            handles: 0,
+            net_per_process: false,
+            cpu_total: 0.0,
+            mem_used: 0,
+            mem_total: 0,
+            devices,
+            mem_committed: None,
+            mem_cached: None,
+            uptime_secs: 0,
+            collect_ms: 0,
+        }
+    }
+
+    #[test]
+    fn per_core_adapter_and_gpu_memory_minutes_are_kept() {
+        use crate::win::pdh::{CoreLoad, DeviceLoad, GpuMemory, NicLoad};
+        let core = |index, load| CoreLoad { group: 0, index, load };
+        let nic = |name: &str, rx, tx| NicLoad { name: name.into(), rx_bps: rx, tx_bps: tx };
+        let mut h = Histories::default();
+        h.push(&snapshot_with(DeviceLoad {
+            cores: vec![core(0, 10.0), core(1, 20.0)],
+            nics: vec![nic("Wi-Fi", 100, 50), nic("Ethernet", 1, 2)],
+            gpu_memory: vec![
+                GpuMemory { adapter: "a".into(), dedicated: 300, shared: 5 },
+                GpuMemory { adapter: "b".into(), dedicated: 200, shared: 1 },
+            ],
+            ..Default::default()
+        }));
+        assert_eq!(h.cores.len(), 2);
+        assert_eq!(h.cores[1].last(), Some(20.0));
+        // bits per second
+        assert_eq!(h.nics["Wi-Fi"].rx.last(), Some(800.0));
+        assert_eq!(h.nics["Wi-Fi"].tx.last(), Some(400.0));
+        assert_eq!((h.gpu_dedicated.last(), h.gpu_shared.last()), (Some(500.0), Some(6.0)));
+        // a pass without per-core values keeps the lists; an adapter that is gone leaves
+        h.push(&snapshot_with(DeviceLoad { nics: vec![nic("Wi-Fi", 0, 0)], ..Default::default() }));
+        assert_eq!(h.cores.len(), 2);
+        assert_eq!(h.cores[0].iter().count(), 1);
+        assert_eq!(h.nics.len(), 1);
+        assert_eq!(h.nics["Wi-Fi"].rx.iter().count(), 2);
+        // a changed core count starts over
+        h.push(&snapshot_with(DeviceLoad { cores: vec![core(0, 1.0)], ..Default::default() }));
+        assert_eq!(h.cores.len(), 1);
     }
 
     #[test]

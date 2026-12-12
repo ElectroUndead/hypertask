@@ -18,7 +18,8 @@ use windows::Win32::NetworkManagement::IpHelper::{
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6};
 use windows::Win32::System::SystemInformation::{
-    GetLogicalProcessorInformationEx, GetPhysicallyInstalledSystemMemory, GetSystemFirmwareTable, RSMB, RelationAll,
+    CpuSetInformation, GetLogicalProcessorInformationEx, GetPhysicallyInstalledSystemMemory,
+    GetSystemCpuSetInformation, SYSTEM_CPU_SET_INFORMATION, GetSystemFirmwareTable, RSMB, RelationAll,
     RelationCache, RelationProcessorCore, RelationProcessorPackage, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
 };
 use windows::Win32::System::Threading::{
@@ -59,6 +60,26 @@ pub struct Cpu {
     pub caches: [u64; 3],
     /// Hardware virtualization is switched on in the firmware.
     pub virtualization: bool,
+    /// Every logical processor with its class, in Windows' order (group, then index).
+    pub core_classes: Vec<Core>,
+}
+
+/// What a logical processor is on a hybrid chip. A chip whose cores are all alike has only `Performance`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CoreClass {
+    #[default]
+    Performance,
+    Efficiency,
+    /// The low-power cores some chips have beside the efficiency ones.
+    LowPower,
+}
+
+/// One logical processor: the same (group, index) pair the `Processor Information` counter names it by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Core {
+    pub group: u16,
+    pub index: u16,
+    pub class: CoreClass,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -111,6 +132,7 @@ fn cpu() -> Cpu {
         base_mhz: super::registry::hklm_dword(key, "~MHz"),
         logical: unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) },
         virtualization: unsafe { IsProcessorFeaturePresent(PF_VIRT_FIRMWARE_ENABLED) }.as_bool(),
+        core_classes: cores(),
         ..Cpu::default()
     };
     let mut len = 0u32;
@@ -145,6 +167,73 @@ fn cpu() -> Cpu {
         offset += size;
     }
     c
+}
+
+/// Windows' efficiency class of each logical processor (`GetSystemCpuSetInformation`; a higher number is a faster,
+/// hungrier core), as (group, index, class). Empty where the call fails: the cores are then drawn without a class.
+fn cpu_sets() -> Vec<(u16, u8, u8)> {
+    let mut len = 0u32;
+    let _ = unsafe { GetSystemCpuSetInformation(None, 0, &mut len, None, None) };
+    if len == 0 {
+        return Vec::new();
+    }
+    let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+    let info = buf.as_mut_ptr().cast::<SYSTEM_CPU_SET_INFORMATION>();
+    if !unsafe { GetSystemCpuSetInformation(Some(info), len, &mut len, None, None) }.as_bool() {
+        return Vec::new();
+    }
+    let bytes = (len as usize).min(buf.len() * 8);
+    let base = buf.as_ptr().cast::<u8>();
+    let (mut offset, mut out) = (0usize, Vec::new());
+    // records of their own size each; every one is checked to lie inside what Windows wrote
+    while offset + size_of::<SYSTEM_CPU_SET_INFORMATION>() <= bytes {
+        let rec = unsafe { std::ptr::read_unaligned(base.add(offset).cast::<SYSTEM_CPU_SET_INFORMATION>()) };
+        let size = rec.Size as usize;
+        if size < size_of::<SYSTEM_CPU_SET_INFORMATION>() || offset + size > bytes {
+            break;
+        }
+        if rec.Type == CpuSetInformation {
+            let c = unsafe { rec.Anonymous.CpuSet };
+            out.push((c.Group, c.LogicalProcessorIndex, c.EfficiencyClass));
+        }
+        offset += size;
+    }
+    out
+}
+
+/// Names each class by rank. One class on the whole chip is a chip of alike cores: all `Performance`. With two, the
+/// lower is `Efficiency`; with three or more, the lowest is `LowPower` and the ones between are `Efficiency`.
+pub fn classify(classes: &[u8]) -> Vec<CoreClass> {
+    let mut ranks: Vec<u8> = classes.to_vec();
+    ranks.sort_unstable();
+    ranks.dedup();
+    classes
+        .iter()
+        .map(|c| match ranks.iter().position(|r| r == c) {
+            Some(i) if i + 1 == ranks.len() => CoreClass::Performance,
+            Some(0) if ranks.len() >= 3 => CoreClass::LowPower,
+            Some(_) => CoreClass::Efficiency,
+            None => CoreClass::Performance,
+        })
+        .collect()
+}
+
+/// How many logical processors there are of each class: (performance, efficiency, low-power).
+pub fn class_counts(cores: &[Core]) -> (usize, usize, usize) {
+    let count = |class| cores.iter().filter(|c| c.class == class).count();
+    (count(CoreClass::Performance), count(CoreClass::Efficiency), count(CoreClass::LowPower))
+}
+
+fn cores() -> Vec<Core> {
+    let sets = cpu_sets();
+    let classes = classify(&sets.iter().map(|s| s.2).collect::<Vec<_>>());
+    let mut v: Vec<Core> = sets
+        .iter()
+        .zip(classes)
+        .map(|(&(group, index, _), class)| Core { group, index: index as u16, class })
+        .collect();
+    v.sort_by_key(|c| (c.group, c.index));
+    v
 }
 
 fn memory() -> Memory {
@@ -523,6 +612,34 @@ mod tests {
         assert_eq!(model_of(&d).as_deref(), Some("Samsung SSD 980"));
         d[12..16].copy_from_slice(&0u32.to_le_bytes());
         assert_eq!(model_of(&d).as_deref(), Some("SSD 980"));
+    }
+
+    #[test]
+    fn classes_are_named_by_rank() {
+        use CoreClass::*;
+        assert_eq!(classify(&[]), vec![]);
+        // a chip of alike cores is not "efficiency" cores
+        assert_eq!(classify(&[0, 0, 0, 0]), vec![Performance; 4]);
+        assert_eq!(classify(&[1, 1, 0, 0, 1]), vec![Performance, Performance, Efficiency, Efficiency, Performance]);
+        // three classes: the lowest are the low-power cores
+        assert_eq!(classify(&[2, 1, 0, 2]), vec![Performance, Efficiency, LowPower, Performance]);
+        // only the order counts, not the numbers
+        assert_eq!(classify(&[5, 9]), vec![Efficiency, Performance]);
+    }
+
+    #[test]
+    fn classes_are_counted() {
+        let core = |index, class| Core { group: 0, index, class };
+        let v = [core(0, CoreClass::Performance), core(1, CoreClass::Efficiency), core(2, CoreClass::Efficiency)];
+        assert_eq!(class_counts(&v), (1, 2, 0));
+        assert_eq!(class_counts(&[]), (0, 0, 0));
+    }
+
+    #[test]
+    fn every_logical_processor_has_a_class() {
+        let c = cores();
+        assert_eq!(c.len() as u32, unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) });
+        assert!(c.windows(2).all(|w| (w[0].group, w[0].index) < (w[1].group, w[1].index)));
     }
 
     #[test]
