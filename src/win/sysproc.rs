@@ -27,9 +27,20 @@ pub struct RawProc {
     /// User + kernel time since the process started.
     pub cpu_time: u64,
     pub private_ws: u64,
-    /// Bytes read + written through any handle: files, devices and pipes, not only the disk.
-    pub io_bytes: u64,
+    /// Bytes read and written through any handle (files, devices and pipes, not only the disk), since the process
+    /// started. Kept apart so the table can show the read and write columns.
+    pub read_bytes: u64,
+    pub write_bytes: u64,
     pub threads: u32,
+    /// Open handles, as Task Manager's Handles column.
+    pub handles: u32,
+    /// Page faults since the process started (soft and hard together; Windows' own count).
+    pub page_faults: u64,
+    /// Private bytes (what the process committed for itself), not the private working set: the leak detector and the
+    /// Commit column read this.
+    pub private_bytes: u64,
+    /// Pagefile usage, bytes.
+    pub pagefile_bytes: u64,
     /// 4 is the idle priority class, which efficiency mode sets.
     pub base_priority: i32,
 }
@@ -129,8 +140,13 @@ fn parse(data: &[u8]) -> Vec<RawProc> {
             create_time: e.create_time as u64,
             cpu_time: (e.user_time as u64).saturating_add(e.kernel_time as u64),
             private_ws: e.working_set_private_size as u64,
-            io_bytes: (e.read_transfer_count as u64).saturating_add(e.write_transfer_count as u64),
+            read_bytes: e.read_transfer_count as u64,
+            write_bytes: e.write_transfer_count as u64,
             threads: e.number_of_threads,
+            handles: e.handle_count,
+            page_faults: e.page_fault_count as u64,
+            private_bytes: e.private_page_count as u64,
+            pagefile_bytes: e.pagefile_usage as u64,
             base_priority: e.base_priority,
         });
         if e.next_entry_offset == 0 {
@@ -236,6 +252,72 @@ mod tests {
         // The creation time is the one GetProcessTimes reports, so a PID can be checked against it exactly.
         let path = image_path(me.pid).expect("own path");
         assert!(path.is_absolute());
+    }
+
+    /// Two entries and a name in one buffer, laid out as `NtQuerySystemInformation` answers.
+    fn canned() -> Vec<u64> {
+        let entry = size_of::<ProcessEntry>();
+        let name_at = 2 * entry;
+        let mut buf = vec![0u64; (name_at + 32).div_ceil(8)];
+        let base = buf.as_mut_ptr().cast::<u8>();
+        let mut first: ProcessEntry = unsafe { std::mem::zeroed() };
+        first.next_entry_offset = entry as u32;
+        first.unique_process_id = 4;
+        let mut second: ProcessEntry = unsafe { std::mem::zeroed() };
+        second.number_of_threads = 7;
+        second.unique_process_id = 1234;
+        second.inherited_from_unique_process_id = 4;
+        second.create_time = 132_000_000_000_000_000;
+        second.user_time = 30;
+        second.kernel_time = 12;
+        second.working_set_private_size = 5_000;
+        second.base_priority = 8;
+        second.handle_count = 321;
+        second.page_fault_count = 9_876;
+        second.pagefile_usage = 70_000;
+        second.private_page_count = 80_000;
+        second.read_transfer_count = 1_000;
+        second.write_transfer_count = 250;
+        let name: Vec<u16> = "app.exe".encode_utf16().collect();
+        unsafe {
+            let dst = base.add(name_at).cast::<u16>();
+            std::ptr::copy_nonoverlapping(name.as_ptr(), dst, name.len());
+            second.image_name = UnicodeString {
+                length: (name.len() * 2) as u16,
+                maximum_length: (name.len() * 2) as u16,
+                buffer: dst,
+            };
+            std::ptr::write(base.cast::<ProcessEntry>(), first);
+            std::ptr::write(base.add(entry).cast::<ProcessEntry>(), second);
+        }
+        buf
+    }
+
+    #[test]
+    fn a_canned_answer_parses_every_widened_field() {
+        let buf = canned();
+        let data = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), buf.len() * 8) };
+        let all = parse(data);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].pid, 4);
+        let p = &all[1];
+        assert_eq!((p.pid, p.parent, p.name.as_str()), (1234, Some(4), "app.exe"));
+        assert_eq!((p.threads, p.handles, p.page_faults), (7, 321, 9_876));
+        assert_eq!((p.private_ws, p.private_bytes, p.pagefile_bytes), (5_000, 80_000, 70_000));
+        assert_eq!((p.read_bytes, p.write_bytes), (1_000, 250));
+        assert_eq!((p.cpu_time, p.base_priority), (42, 8));
+    }
+
+    #[test]
+    fn a_name_pointing_outside_the_answer_is_dropped() {
+        let mut buf = canned();
+        let data_len = buf.len() * 8;
+        // the second entry's name now points before the buffer
+        let entry = size_of::<ProcessEntry>();
+        let e = unsafe { &mut *buf.as_mut_ptr().cast::<u8>().add(entry).cast::<ProcessEntry>() };
+        e.image_name.buffer = 8usize as *const u16;
+        let data = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), data_len) };
+        assert_eq!(parse(data)[1].name, "");
     }
 
     #[test]

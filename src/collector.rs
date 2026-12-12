@@ -49,7 +49,7 @@ pub fn spawn() -> mpsc::Receiver<Arc<Snapshot>> {
 struct Collector {
     /// The previous pass's counters, for turning totals into rates. A process is matched by PID and creation time,
     /// so a reused PID starts from zero instead of inheriting another process's numbers.
-    prev: HashMap<ProcKey, (u64, u64)>,
+    prev: HashMap<ProcKey, (u64, u64, u64)>,
     /// Executable paths, read once per process: opening a process is the slow part.
     paths: HashMap<ProcKey, Option<Arc<PathBuf>>>,
     /// Descriptions by program: many processes share one (a browser's dozens), and each is read once.
@@ -125,6 +125,7 @@ impl Collector {
 
         let mut prev = HashMap::with_capacity(raw.len());
         let mut threads = 0u32;
+        let mut handles = 0u32;
         let mut procs = Vec::with_capacity(raw.len());
         for r in raw {
             let key = ProcKey {
@@ -132,11 +133,17 @@ impl Collector {
                 start_time: r.create_time,
             };
             threads = threads.saturating_add(r.threads);
-            let (cpu_ticks, io_bytes) = match self.prev.get(&key) {
-                Some(&(c, io)) => (r.cpu_time.saturating_sub(c), r.io_bytes.saturating_sub(io)),
-                None => (0, 0),
+            handles = handles.saturating_add(r.handles);
+            let (cpu_ticks, read_bytes, write_bytes) = match self.prev.get(&key) {
+                Some(&(c, rd, wr)) => (
+                    r.cpu_time.saturating_sub(c),
+                    r.read_bytes.saturating_sub(rd),
+                    r.write_bytes.saturating_sub(wr),
+                ),
+                None => (0, 0, 0),
             };
-            prev.insert(key, (r.cpu_time, r.io_bytes));
+            prev.insert(key, (r.cpu_time, r.read_bytes, r.write_bytes));
+            let per_sec = |bytes: u64| secs.map_or(0, |s| (bytes as f64 / s) as u64);
             // Idle and System own no executable file.
             let exe = if r.pid <= 4 {
                 None
@@ -177,10 +184,14 @@ impl Collector {
                     (Some((sent, received)), Some(s)) => ((sent + received) as f64 * 8.0 / s) as u64,
                     _ => 0,
                 }),
-                io_bps: match secs {
-                    Some(s) => (io_bytes as f64 / s) as u64,
-                    None => 0,
-                },
+                io_bps: per_sec(read_bytes.saturating_add(write_bytes)),
+                io_read_bps: per_sec(read_bytes),
+                io_write_bps: per_sec(write_bytes),
+                handles: r.handles,
+                page_faults: r.page_faults,
+                private_bytes: r.private_bytes,
+                pagefile_bytes: r.pagefile_bytes,
+                threads: r.threads,
             });
         }
         self.paths.retain(|k, _| prev.contains_key(k));
@@ -193,6 +204,7 @@ impl Collector {
             taken: now,
             procs,
             threads,
+            handles,
             net_per_process: self.net,
             cpu_total: share(busy),
             mem_used: mem_total.saturating_sub(mem_avail),

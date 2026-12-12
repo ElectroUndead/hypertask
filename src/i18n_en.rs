@@ -127,4 +127,5 @@ pub const EN: &[(&str, &str)] = &[
     ("{used} of {total}", "{used} of {total}"),
     ("Received", "Received"),
     ("Sent", "Sent"),
+    ("Handles: {n}", "Handles: {n}"),
 ];

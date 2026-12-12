@@ -748,5 +748,11 @@
   "key": "Sent",
   "tr": "Sent",
   "en": "Sent"
+ },
+ {
+  "id": "3b67c05e",
+  "key": "Handles: {n}",
+  "tr": "Handles: {n}",
+  "en": "Handles: {n}"
  }
 ]

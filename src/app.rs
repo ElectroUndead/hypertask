@@ -335,7 +335,8 @@ impl TaskManager {
             Some(s) => {
                 left = left
                     .child(text::processes_count(s.procs.len()))
-                    .child(text::threads_count(&s.threads.to_string()));
+                    .child(text::threads_count(&s.threads.to_string()))
+                    .child(text::handles_count(&s.handles.to_string()));
                 let age = s.taken.elapsed();
                 right = if is_stale(age) {
                     right

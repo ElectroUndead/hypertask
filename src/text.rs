@@ -210,6 +210,10 @@ pub fn threads_count(value: &str) -> String {
     fill(t!("Threads: {n}"), &[("n", value)])
 }
 
+pub fn handles_count(value: &str) -> String {
+    fill(t!("Handles: {n}"), &[("n", value)])
+}
+
 /// The add-on's own cost, shown so its frugality can be checked at a glance.
 pub fn own_usage(cpu: &str, memory: &str) -> String {
     fill(t!("HyperTask: {cpu} CPU, {memory}"), &[("cpu", cpu), ("memory", memory)])

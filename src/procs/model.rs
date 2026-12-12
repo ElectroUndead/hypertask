@@ -419,6 +419,13 @@ mod tests {
             io_bps: 0,
             gpu: 0.0,
             net_bps: None,
+            io_read_bps: 0,
+            io_write_bps: 0,
+            handles: 0,
+            page_faults: 0,
+            private_bytes: 0,
+            pagefile_bytes: 0,
+            threads: 0,
         }
     }
 
@@ -427,6 +434,7 @@ mod tests {
             taken: Instant::now(),
             procs,
             threads: 0,
+            handles: 0,
             net_per_process: false,
             cpu_total: 0.0,
             mem_used: 0,

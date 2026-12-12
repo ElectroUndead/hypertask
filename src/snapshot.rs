@@ -6,6 +6,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 /// One process as seen by one collection pass.
+// The widened counters (handles, faults, private bytes, the read/write split) are read by the optional columns, the
+// inspector and the leak detector of the next steps; they are collected now so those steps add no system call.
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct ProcInfo {
     pub pid: u32,
@@ -34,6 +37,16 @@ pub struct ProcInfo {
     pub gpu: f32,
     /// Bits per second sent + received; `None` unelevated, where Windows doesn't let them be counted.
     pub net_bps: Option<u64>,
+    /// Bytes read and written per second over the last interval; they add up to `io_bps`.
+    pub io_read_bps: u64,
+    pub io_write_bps: u64,
+    pub handles: u32,
+    /// Page faults since the process started.
+    pub page_faults: u64,
+    /// Private bytes: what the process committed for itself (the private working set is `memory`).
+    pub private_bytes: u64,
+    pub pagefile_bytes: u64,
+    pub threads: u32,
 }
 
 impl ProcInfo {
@@ -58,6 +71,8 @@ pub struct Snapshot {
     pub procs: Vec<ProcInfo>,
     /// Threads of every process together.
     pub threads: u32,
+    /// Open handles of every process together.
+    pub handles: u32,
     /// Per-process network traffic is being counted (Task Manager runs as administrator).
     pub net_per_process: bool,
     /// Whole-machine CPU load, 0..=100.
