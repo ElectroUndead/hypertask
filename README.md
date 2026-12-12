@@ -21,10 +21,25 @@ test copy) at another folder, so trying a theme never touches the real settings.
 
 ## Motion
 
-After each new point the charts glide one step left in 250 ms, as Task Manager's do, instead of jumping. It follows
-rustyfiles' Settings > Appearance > Animations: on, off, or with "system" Windows' animation effects. The glide redraws
-at 30 frames a second only while it moves, and the tables are cached views, so it costs about 0.4 % CPU on the
-Processes tab and 0.6 % on Performance (12 logical cores, release build).
+The charts flow: the line moves left at one step a second on a clock of its own and the newest point comes in at the
+right edge just as the next one is due (so a chart shows the value of the second before; the number beside it is
+the newest). Where the line is depends only on the time, not on how many frames were drawn, and a stalled collector
+leaves it at its end. Each chart's curve is built into triangles once per sample and kept; a frame only moves the
+kept triangles sideways. `src/motion` has the springs, easing curves and the clock (a step is at most 50 ms after a
+stall) the other motions of the interface will use; every function there returns the end state at once with
+animations off.
+
+Four chart modes say how often a flowing chart is drawn: Smooth (every frame the display makes), Balanced (60 a
+second, the default), Power saving (only when the line has moved a whole pixel) and Off (once per sample). rustyfiles'
+Settings > Appearance > Animations (off, or "system" with Windows' animation effects off) forces Off. Until
+HyperTask's own Settings page has the choice, `HYPERTASK_CHART_MODE=smooth|balanced|power|off` picks the mode. A
+paused window (see the collector) holds its charts exactly where they are. Nothing is drawn while the window is
+minimized or hidden.
+
+Measured on the release build, Processes tab, window not in the foreground, 16 logical cores, 30 s after a 12 s
+warm-up, one core = 100 %: Off 1.6 %, Power saving 1.9 %, Balanced 8.9 %, Smooth 33 %; the earlier 33 ms glide, which
+moved the charts for a quarter of each second, 3.3 %; minimized 0.2 %. A debug build costs about the same, so the
+time is GPUI's cost of drawing a window, not the chart code.
 
 ## Language
 

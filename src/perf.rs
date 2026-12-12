@@ -1,15 +1,19 @@
 //! The Performance page: every device at once in a grid, each with its last minute as a large chart. A panel opens to
 //! full width with details on click and closes on a second click or Esc. Built only while the page is open.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use gpui_kit::component::chart::AreaChart;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::{Device, TaskManager, device_color, device_label, devices};
-use crate::chart::sparkline::sparkline;
+use crate::chart::flow::Drawing;
+use crate::chart::sparkline::{PathCache, Series, sparkline};
 use crate::format;
-use crate::history::{Histories, POINTS};
+use crate::history::{POINTS, Reading};
 use crate::win::hwinfo::Hardware;
 use crate::look::Look;
 use crate::snapshot::Snapshot;
@@ -24,9 +28,11 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 pub struct PerfState<'a> {
-    pub histories: &'a Histories,
-    /// How far the charts have still to glide after the last point.
-    pub slide: f32,
+    /// Each device's minute, built once per sample: the charts flow at up to 60 frames a second.
+    pub readings: &'a HashMap<Device, Reading>,
+    pub drawing: Drawing,
+    /// Each panel chart's built paths, kept between frames.
+    pub caches: &'a HashMap<Device, PathCache>,
     pub hardware: Option<&'a Hardware>,
     pub snap: Option<&'a Snapshot>,
     pub expanded: Option<Device>,
@@ -39,7 +45,8 @@ struct Panel {
     color: Hsla,
     /// The minute and the chart's top; `None` while the device has no data: the panel says so instead of drawing an
     /// empty chart.
-    chart: Option<(Vec<f32>, f32)>,
+    chart: Option<Arc<Series>>,
+    cache: PathCache,
     fmt: fn(f32) -> String,
     /// The device's own name under the label ("AMD Ryzen 5 5600G", "Ethernet"), as Task Manager heads its charts.
     subtitle: Option<String>,
@@ -158,7 +165,11 @@ fn panels(s: &PerfState, look: &Look) -> Vec<Panel> {
     devices(s.snap)
     .into_iter()
     .map(|device| {
-        let r = s.histories.reading(device);
+        let r = s.readings.get(&device).cloned().unwrap_or_else(|| Reading {
+            value: text::NO_VALUE.into(),
+            chart: None,
+            fmt: format::percent,
+        });
         Panel {
             device,
             label: device_label(device, s.snap),
@@ -169,6 +180,7 @@ fn panels(s: &PerfState, look: &Look) -> Vec<Panel> {
             },
             color: device_color(device, &look.metrics),
             chart: r.chart,
+            cache: s.caches.get(&device).cloned().unwrap_or_default(),
             fmt: r.fmt,
             subtitle: s.hardware.and_then(|hw| subtitle(device, hw)),
             details: {
@@ -204,15 +216,16 @@ fn whole(s: &str) -> String {
 /// (a rate chart's scale changes with the traffic, so it has to say what the top means), the curve, and an
 /// invisible AreaChart on top for the hover tooltip.
 fn chart(
-    slide: f32,
+    drawing: Drawing,
     device: Device,
-    values: Vec<f32>,
-    top: f32,
+    series: Arc<Series>,
+    cache: PathCache,
     fmt: fn(f32) -> String,
     color: Hsla,
     pal: &crate::look::palette::Palette,
 ) -> AnyElement {
-    let hover = AreaChart::new(padded(&values))
+    let top = series.max;
+    let hover = AreaChart::new(padded(&series.values))
         .id(("perf-chart", device.id()))
         // the x labels are hidden; they name each point for the tooltip
         .x(|d: &Point| SharedString::from(text::seconds_ago(POINTS - 1 - d.0)))
@@ -246,7 +259,7 @@ fn chart(
             div()
                 .absolute()
                 .inset_0()
-                .child(sparkline(values, top, color, slide)),
+                .child(sparkline(series, color, drawing, cache)),
         )
         .child(
             div()
@@ -261,7 +274,7 @@ fn chart(
         .into_any_element()
 }
 
-fn panel(p: Panel, expanded: bool, slide: f32, look: &Look, cx: &mut Context<TaskManager>) -> AnyElement {
+fn panel(p: Panel, expanded: bool, drawing: Drawing, look: &Look, cx: &mut Context<TaskManager>) -> AnyElement {
     let pal = &look.palette;
     let device = p.device;
     // a missing value is muted, as on the sidebar cards
@@ -271,9 +284,9 @@ fn panel(p: Panel, expanded: bool, slide: f32, look: &Look, cx: &mut Context<Tas
         pal.text_tertiary
     };
     let body = match p.chart {
-        Some((values, top)) => div()
+        Some(series) => div()
             .h(px(if expanded { 200. } else { 120. }))
-            .child(chart(slide, device, values, top, p.fmt, p.color, pal))
+            .child(chart(drawing, device, series, p.cache, p.fmt, p.color, pal))
             .into_any_element(),
         None => div()
             .h(px(if expanded { 200. } else { 120. }))
@@ -335,7 +348,6 @@ pub fn render(
     cx: &mut Context<TaskManager>,
 ) -> AnyElement {
     let expanded = s.expanded;
-    let slide = s.slide;
     let panels = panels(&s, look);
     // two columns; the GPU panel, last, takes the whole row when it would be alone in it, and an open panel does
     let odd = panels.len() % 2 == 1;
@@ -348,7 +360,7 @@ pub fn render(
             div()
                 .p_1()
                 .w(relative(if full { 1.0 } else { 0.5 }))
-                .child(panel(p, open, slide, look, cx))
+                .child(panel(p, open, s.drawing.clone(), look, cx))
                 .into_any_element()
         })
         .collect::<Vec<_>>();

@@ -1,23 +1,15 @@
 //! The last minute of a metric, one point per collector pass, kept on the UI side so a chart never recomputes it.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use crate::app::Device;
+use crate::chart::sparkline::Series;
 use crate::format;
 use crate::snapshot::Snapshot;
 
 /// One minute at one snapshot a second.
 pub const POINTS: usize = 60;
-
-/// How long a chart takes to glide one step after a new point.
-pub const SLIDE: std::time::Duration = std::time::Duration::from_millis(250);
-
-/// The share of a step the charts have still to move, `elapsed` after the last point came: 1 at once, then easing
-/// out to 0 (fast first, settling gently), and 0 for good after `SLIDE`.
-pub fn slide(elapsed: std::time::Duration) -> f32 {
-    let t = (elapsed.as_secs_f32() / SLIDE.as_secs_f32()).clamp(0.0, 1.0);
-    (1.0 - t).powi(3)
-}
 
 /// The network chart never scales below this, so an idle network is a flat line at the bottom, not magnified noise.
 pub const NET_FLOOR: f64 = 1_000_000.0; // 1 Mbit/s, in bits per second
@@ -67,9 +59,10 @@ pub fn nice_ceiling(max: f64, floor: f64) -> f64 {
 /// What a sidebar card or a Performance panel shows for one device: the latest value, the minute as a chart with
 /// its scale, and how a point of the chart reads in a tooltip. `chart` is `None` while the device has no data yet (or
 /// none at all, as a machine without GPU counters): the card then shows "—", never an invented zero.
+#[derive(Clone)]
 pub struct Reading {
     pub value: String,
-    pub chart: Option<(Vec<f32>, f32)>,
+    pub chart: Option<Arc<Series>>,
     pub fmt: fn(f32) -> String,
 }
 
@@ -169,7 +162,7 @@ impl Histories {
         };
         Reading {
             value: h.last().map_or_else(|| crate::text::NO_VALUE.into(), fmt),
-            chart: h.last().is_some().then(|| (h.iter().collect(), top)),
+            chart: h.last().is_some().then(|| Arc::new(Series { values: h.iter().collect(), max: top })),
             fmt,
         }
     }
@@ -221,10 +214,10 @@ mod tests {
         let mut h = Histories::default();
         h.disks.entry(1).or_default().push(30.0);
         let r = h.reading(Device::Disk(1));
-        assert_eq!((r.chart.unwrap().1, r.value.as_str()), (100.0, "30.0%"));
+        assert_eq!((r.chart.unwrap().max, r.value.as_str()), (100.0, "30.0%"));
         assert!(h.reading(Device::Disk(7)).chart.is_none());
         h.net.push(10.0);
-        assert_eq!(h.reading(Device::Network).chart.unwrap().1, NET_FLOOR as f32);
+        assert_eq!(h.reading(Device::Network).chart.unwrap().max, NET_FLOOR as f32);
     }
 
     fn snapshot_with(devices: crate::win::pdh::DeviceLoad) -> Snapshot {
@@ -275,15 +268,6 @@ mod tests {
         // a changed core count starts over
         h.push(&snapshot_with(DeviceLoad { cores: vec![core(0, 1.0)], ..Default::default() }));
         assert_eq!(h.cores.len(), 1);
-    }
-
-    #[test]
-    fn the_slide_eases_out_and_stops() {
-        use std::time::Duration;
-        assert_eq!(slide(Duration::ZERO), 1.0);
-        assert!(slide(SLIDE / 2) < 0.5, "most of the way in the first half");
-        assert_eq!(slide(SLIDE), 0.0);
-        assert_eq!(slide(Duration::from_secs(5)), 0.0);
     }
 
     #[test]

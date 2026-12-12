@@ -1,36 +1,42 @@
 //! The left column, always visible: a load card per device with its last minute, the navigation, and the elevation
 //! button.
 
+use std::sync::Arc;
+
 use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::{Device, Page, TaskManager};
-use crate::chart::sparkline::sparkline;
+use crate::chart::flow::Drawing;
+use crate::chart::sparkline::{PathCache, Series, sparkline};
 use crate::look::Look;
 use crate::text;
 
 pub const WIDTH: f32 = 176.;
 
-pub struct SidebarState {
+pub struct SidebarState<'a> {
     pub page: Page,
     pub elevated: bool,
-    pub cards: Vec<Card>,
-    /// How far the charts have still to glide after the last point (see `history::slide`).
-    pub slide: f32,
+    /// Built once per sample, not per frame: the charts flow at up to 60 frames a second.
+    pub cards: &'a [Card],
+    pub drawing: Drawing,
 }
 
 /// One device's card. `chart` is `None` while HyperTask doesn't collect that device's load: the card then shows
 /// `—` and no line, never an invented number.
+#[derive(Clone)]
 pub struct Card {
     pub device: Device,
-    pub label: String,
-    pub value: String,
+    pub label: SharedString,
+    pub value: SharedString,
     pub color: Hsla,
-    pub chart: Option<(Vec<f32>, f32)>,
+    pub chart: Option<Arc<Series>>,
+    /// The chart's built paths, kept between frames.
+    pub cache: PathCache,
 }
 
-fn card(c: Card, slide: f32, look: &Look, cx: &mut Context<TaskManager>) -> AnyElement {
+fn card(c: &Card, drawing: &Drawing, look: &Look, cx: &mut Context<TaskManager>) -> AnyElement {
     let p = &look.palette;
     let device = c.device;
     v_flex()
@@ -60,11 +66,11 @@ fn card(c: Card, slide: f32, look: &Look, cx: &mut Context<TaskManager>) -> AnyE
                         } else {
                             p.text_tertiary
                         })
-                        .child(c.value),
+                        .child(c.value.clone()),
                 ),
         )
-        .child(div().h(px(26.)).when_some(c.chart, |el, (values, max)| {
-            el.child(sparkline(values, max, c.color, slide))
+        .child(div().h(px(26.)).when_some(c.chart.clone(), |el, series| {
+            el.child(sparkline(series, c.color, drawing.clone(), c.cache.clone()))
         }))
         .on_click(cx.listener(move |this, _, window, cx| this.open_device(device, window, cx)))
         .into_any_element()
@@ -105,8 +111,8 @@ pub fn render(state: SidebarState, look: &Look, cx: &mut Context<TaskManager>) -
     let p = &look.palette;
     let cards = state
         .cards
-        .into_iter()
-        .map(|c| card(c, state.slide, look, cx))
+        .iter()
+        .map(|c| card(c, &state.drawing, look, cx))
         .collect::<Vec<_>>();
     let nav = Page::ALL
         .into_iter()

@@ -1,8 +1,11 @@
 //! The main window: tabs, the active page and the status bar. It owns the collector's receiving
 //! end and forwards each snapshot to the pages.
 
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
 use gpui_kit::component::TitleBar;
@@ -10,9 +13,11 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{WindowExt as _, h_flex, v_flex};
 use gpui_kit::*;
 
+use crate::chart::flow::{ChartMode, Drawing, Flow, Frame};
+use crate::chart::sparkline::PathCache;
 use crate::collector;
 use crate::format;
-use crate::history::Histories;
+use crate::history::{Histories, Reading};
 use crate::look::rf_settings::ThemePref;
 use crate::look::{self, Look, Sources};
 use crate::perf::{self, PerfState};
@@ -117,9 +122,6 @@ pub fn device_color(device: Device, m: &crate::look::palette::MetricColors) -> H
     }
 }
 
-/// The glide's frame interval: 30 frames a second is smooth for a line moving a few pixels.
-const GLIDE_FRAME: std::time::Duration = std::time::Duration::from_millis(33);
-
 pub struct TaskManager {
     page: Page,
     processes: Entity<ProcessesView>,
@@ -131,8 +133,21 @@ pub struct TaskManager {
     histories: Histories,
     /// What the machine is (processor, memory, graphics, network), read once in the background.
     hardware: Option<Arc<crate::win::hwinfo::Hardware>>,
-    /// When the last snapshot came: the charts glide a step from it (see `history::slide`).
-    pushed_at: Option<std::time::Instant>,
+    /// Each device's minute for the charts, built when a sample comes and not again until the next: the charts are
+    /// drawn up to 60 times a second. While the pages are paused it stays as it was, so the charts stand still too.
+    readings: HashMap<Device, Reading>,
+    cards: Vec<Card>,
+    /// The built paths of each device's sidebar chart and of its Performance panel chart.
+    card_caches: HashMap<Device, PathCache>,
+    panel_caches: HashMap<Device, PathCache>,
+    /// Where the charts' flow stands since the last sample, and how often they are drawn while it goes on.
+    flow: Flow,
+    chart_mode: ChartMode,
+    /// How far the widest chart moves in one step, in pixels: the power-saving mode times its frames by it.
+    widest_step: Rc<Cell<f32>>,
+    px_per_step: f32,
+    /// A timed frame is on its way; one is enough.
+    flow_armed: bool,
     /// The Performance panel shown open (full width, with details).
     expanded: Option<Device>,
     perf_focus: FocusHandle,
@@ -192,29 +207,19 @@ impl TaskManager {
                 let alive = this.update(cx, |this, cx| {
                     this.histories.push(&snap);
                     if this.paused {
-                        return false;
+                        return;
                     }
                     this.processes.update(cx, |p, cx| p.apply(snap.clone(), cx));
                     this.last = Some(snap);
-                    this.pushed_at = Some(std::time::Instant::now());
+                    this.flow.arrive(Instant::now());
+                    this.rebuild_readings();
                     cx.notify();
-                    this.motion(cx)
                 });
-                let Ok(motion) = alive else {
+                if alive.is_err() {
                     break; // dropping the receiver stops the collector
-                };
-                // The glide: a redraw every GLIDE_FRAME until it settles, not one per display frame, so the charts
-                // move smoothly at a fraction of the cost (the tables are cached and not laid out again).
-                if motion {
-                    let mut left = crate::history::SLIDE;
-                    while !left.is_zero() {
-                        cx.background_executor().timer(GLIDE_FRAME).await;
-                        left = left.saturating_sub(GLIDE_FRAME);
-                        if this.update(cx, |_, cx| cx.notify()).is_err() {
-                            return;
-                        }
-                    }
                 }
+                // The charts flow on their own clock (`chart::flow`): `render` asks for the frames it needs, so
+                // there is no timer here.
             }
         })
         .detach();
@@ -242,7 +247,7 @@ impl TaskManager {
         })
         .detach();
 
-        Self {
+        let mut this = Self {
             page: Page::Processes,
             processes,
             services,
@@ -252,11 +257,26 @@ impl TaskManager {
             sources,
             histories: Histories::default(),
             hardware: None,
-            pushed_at: None,
+            readings: HashMap::new(),
+            cards: Vec::new(),
+            card_caches: HashMap::new(),
+            panel_caches: HashMap::new(),
+            flow: Flow::default(),
+            // Settings > Refresh and Animations will choose; until it exists the environment can, to try a mode
+            chart_mode: std::env::var("HYPERTASK_CHART_MODE")
+                .ok()
+                .and_then(|v| ChartMode::from_name(&v))
+                .unwrap_or(ChartMode::Balanced),
+            widest_step: Rc::default(),
+            px_per_step: 3.0,
+            flow_armed: false,
             expanded: None,
             perf_focus: cx.focus_handle(),
             paused: false,
-        }
+        };
+        // the cards show "—" from the first frame, before any snapshot
+        this.rebuild_readings();
+        this
     }
 
     /// Freezes the pages on their last snapshot, or lets them follow again. The next snapshot after a resume is at
@@ -266,6 +286,13 @@ impl TaskManager {
     pub fn set_paused(&mut self, paused: bool, cx: &mut Context<Self>) {
         if self.paused != paused {
             self.paused = paused;
+            if paused {
+                // the charts stop where they are; what comes meanwhile is kept in the histories only
+                self.flow.freeze(Instant::now());
+            } else {
+                self.flow.restart(Instant::now());
+                self.rebuild_readings();
+            }
             cx.notify();
         }
     }
@@ -277,6 +304,7 @@ impl TaskManager {
             look::apply(&next, window, cx);
             self.processes.update(cx, |p, cx| p.set_look(&next, cx));
             self.services.update(cx, |s, cx| s.set_look(&next, cx));
+            self.rebuild_cards();
             cx.notify();
         }
     }
@@ -307,21 +335,60 @@ impl TaskManager {
         cx.notify();
     }
 
-    fn cards(&self) -> Vec<Card> {
+    /// The charts' data from the histories as they stand now; done once per sample.
+    fn rebuild_readings(&mut self) {
+        let devices = devices(self.last.as_deref());
+        self.readings = devices.iter().map(|&d| (d, self.histories.reading(d))).collect();
+        // a disk taken out leaves its caches behind otherwise
+        self.card_caches.retain(|d, _| devices.contains(d));
+        self.panel_caches.retain(|d, _| devices.contains(d));
+        for &d in &devices {
+            self.card_caches.entry(d).or_default();
+            self.panel_caches.entry(d).or_default();
+        }
+        self.rebuild_cards();
+    }
+
+    /// The sidebar's cards from the readings and the look.
+    fn rebuild_cards(&mut self) {
         let snap = self.last.as_deref();
-        devices(snap)
+        self.cards = devices(snap)
             .into_iter()
-            .map(|device| {
-                let r = self.histories.reading(device);
-                Card {
+            .filter_map(|device| {
+                let r = self.readings.get(&device)?;
+                Some(Card {
                     device,
-                    label: device_label(device, snap),
-                    value: r.value,
+                    label: device_label(device, snap).into(),
+                    value: r.value.clone().into(),
                     color: device_color(device, &self.look.metrics),
-                    chart: r.chart,
-                }
+                    chart: r.chart.clone(),
+                    cache: self.card_caches.get(&device).cloned().unwrap_or_default(),
+                })
             })
-            .collect()
+            .collect();
+    }
+
+    /// Asks for the next frame of the flowing charts, if one is due: the display's next, or one after a wait.
+    /// Nothing is asked for when the charts are still (nothing arrived yet, or paused, or animations are off), so a
+    /// window with nothing moving draws nothing.
+    fn drive_flow(&mut self, mode: ChartMode, now: Instant, window: &mut Window, cx: &mut Context<Self>) {
+        match self.flow.frame_after(mode, now, self.px_per_step) {
+            Frame::None => {}
+            Frame::Next => window.request_animation_frame(),
+            Frame::After(wait) => {
+                if !self.flow_armed {
+                    self.flow_armed = true;
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(wait).await;
+                        let _ = this.update(cx, |this, cx| {
+                            this.flow_armed = false;
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+            }
+        }
     }
 
     /// The charts glide: rustyfiles' Animations setting allows motion, and with "system" Windows' animation effects.
@@ -392,23 +459,34 @@ impl TaskManager {
 }
 
 impl Render for TaskManager {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let slide = match self.pushed_at {
-            Some(t) if self.motion(cx) => crate::history::slide(t.elapsed()),
-            _ => 0.0,
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = Instant::now();
+        // with animations off a chart changes once per sample and does not flow
+        let mode = if self.motion(cx) { self.chart_mode } else { ChartMode::Off };
+        let drawing = Drawing {
+            slide: if mode == ChartMode::Off { 0.0 } else { self.flow.slide_at(now) },
+            snap: mode == ChartMode::PowerSaving,
+            widest_step: self.widest_step.clone(),
         };
+        // the charts of the last frame have told how far they move in a step
+        let step = self.widest_step.replace(0.0);
+        if step > 0.0 {
+            self.px_per_step = step;
+        }
+        self.drive_flow(mode, now, window, cx);
         let look = self.look;
         let p = look.palette;
         let page = match self.page {
-            // cached: the charts' glide redraws the window every frame for a moment after each snapshot, and the
-            // tables, which haven't changed, are then taken from the previous frame instead of laid out again
+            // cached: the flowing charts redraw the window every frame, and the tables, which haven't changed, are
+            // then taken from the previous frame instead of laid out again
             Page::Processes => self.processes.clone().cached(StyleRefinement::default().size_full()).into_any_element(),
             Page::Services => self.services.clone().cached(StyleRefinement::default().size_full()).into_any_element(),
             // built only while open: a hidden page does no work
             Page::Performance => perf::render(
                 PerfState {
-                    histories: &self.histories,
-                    slide,
+                    readings: &self.readings,
+                    drawing: drawing.clone(),
+                    caches: &self.panel_caches,
                     hardware: self.hardware.as_deref(),
                     snap: self.last.as_deref(),
                     expanded: self.expanded,
@@ -430,8 +508,8 @@ impl Render for TaskManager {
             SidebarState {
                 page: self.page,
                 elevated: self.elevated,
-                cards: self.cards(),
-                slide,
+                cards: &self.cards,
+                drawing,
             },
             &look,
             cx,

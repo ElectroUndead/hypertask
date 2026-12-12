@@ -1,55 +1,127 @@
-//! The mini chart of a sidebar card: the last minute as a smooth line with a fill fading downward. No axes, no
-//! hover: it is drawn once per snapshot and must stay cheap, because five of them are always on screen.
+//! A chart's line and fill: the last minute as a smooth line with a fill fading downward. No axes. It is the chart of
+//! the sidebar cards and of the Performance panels, five or more always on screen, flowing at up to 60 frames a
+//! second, so what costs time is done once per sample: the curve is turned into triangles when a sample comes (or
+//! the chart is resized) and kept; a frame only moves the kept triangles sideways.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::*;
 
+use super::flow::Drawing;
 use super::monotone::monotone;
 use crate::history::POINTS;
 
-/// Fills its parent. `values` oldest first; `max` is the top of the scale (100 for percent). The newest point sits at
-/// the right edge, so a history shorter than a minute grows in from the right, the way the line will keep moving.
-/// `slide` is the share of one step the line has still to move left after a new point came (1 just after it, 0 once
-/// settled), so the chart glides a step instead of jumping, as Task Manager's do; what leaves the chart is clipped.
-pub fn sparkline(values: Vec<f32>, max: f32, color: Hsla, slide: f32) -> impl IntoElement {
+/// One chart's data: the minute, oldest first, and the top of the scale (100 for percent).
+#[derive(Debug, PartialEq)]
+pub struct Series {
+    pub values: Vec<f32>,
+    pub max: f32,
+}
+
+/// The built paths of one chart, kept between frames. One per chart on screen: the card of a device and its panel
+/// are two charts, with sizes of their own.
+#[derive(Clone, Default)]
+pub struct PathCache(Rc<RefCell<Option<Built>>>);
+
+struct Built {
+    /// What the paths were built from: a new sample is a new `Arc`.
+    series: Arc<Series>,
+    size: (f32, f32),
+    /// How far the line moves left in one step, in pixels.
+    step: f32,
+    /// Both with their origin at the chart's top left corner, in the position where the newest point is at the right
+    /// edge. `None` when the tessellator refused the curve: that part is then not drawn.
+    line: Option<Path<Pixels>>,
+    area: Option<Path<Pixels>>,
+}
+
+/// Fills its parent. The newest point sits at the right edge once settled, so a history shorter than a minute grows
+/// in from the right. `drawing.slide` is the share of a step the line has still to move left: the line is drawn that
+/// far to the right of its settled place, and what leaves the chart is clipped.
+pub fn sparkline(series: Arc<Series>, color: Hsla, drawing: Drawing, cache: PathCache) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                paint(&values, max, color, slide.clamp(0.0, 1.0), bounds, window)
+                paint(&series, color, &drawing, &cache, bounds, window)
             })
         },
     )
     .size_full()
 }
 
-fn paint(values: &[f32], max: f32, color: Hsla, slide: f32, bounds: Bounds<Pixels>, window: &mut Window) {
+fn paint(
+    series: &Arc<Series>,
+    color: Hsla,
+    drawing: &Drawing,
+    cache: &PathCache,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+) {
+    let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+    let mut slot = cache.0.borrow_mut();
+    let stale = !slot
+        .as_ref()
+        .is_some_and(|b| Arc::ptr_eq(&b.series, series) && b.size == size);
+    if stale {
+        *slot = build(series, size);
+    }
+    let Some(built) = slot.as_ref() else { return };
+    drawing.widest_step.set(drawing.widest_step.get().max(built.step));
+
+    let mut shift = drawing.slide.clamp(0.0, 1.0) * built.step;
+    if drawing.snap {
+        shift = shift.round();
+    }
+    let dx = f32::from(bounds.origin.x) + shift;
+    let dy = f32::from(bounds.origin.y);
+    let fade = linear_gradient(
+        180.,
+        linear_color_stop(Hsla { a: 0.4, ..color }, 0.),
+        linear_color_stop(Hsla { a: 0.0, ..color }, 1.),
+    );
+    if let Some(area) = &built.area {
+        window.paint_path(moved(area, dx, dy), fade);
+    }
+    if let Some(line) = &built.line {
+        window.paint_path(moved(line, dx, dy), color);
+    }
+}
+
+/// A copy of `path` moved by (`dx`, `dy`): a few thousand vertices to add to, where building it again is a
+/// tessellation.
+fn moved(path: &Path<Pixels>, dx: f32, dy: f32) -> Path<Pixels> {
+    let mut path = path.clone();
+    let (dx, dy) = (px(dx), px(dy));
+    path.bounds.origin.x += dx;
+    path.bounds.origin.y += dy;
+    for v in &mut path.vertices {
+        v.xy_position.x += dx;
+        v.xy_position.y += dy;
+    }
+    path
+}
+
+fn build(series: &Arc<Series>, (w, full_h): (f32, f32)) -> Option<Built> {
+    let values = &series.values;
     let n = values.len();
-    if n < 2 || max <= 0.0 || !max.is_finite() {
-        return;
+    let max = series.max;
+    if n < 2 || max <= 0.0 || !max.is_finite() || w <= 0.0 || full_h <= 2.0 {
+        return None;
     }
     // half the line width of room at the top and bottom, so a line at 0 or 100 % isn't cut in half
     let inset = 1.0;
-    let (left, top) = (
-        f32::from(bounds.origin.x),
-        f32::from(bounds.origin.y) + inset,
-    );
-    let (w, h) = (
-        f32::from(bounds.size.width),
-        f32::from(bounds.size.height) - 2.0 * inset,
-    );
-    let right = left + w;
-    let bottom = top + h;
+    let h = full_h - 2.0 * inset;
+    let bottom = inset + h;
     let step = w / (POINTS - 1) as f32;
     let points: Vec<(f32, f32)> = values
         .iter()
         .enumerate()
         .map(|(i, v)| {
-            let x = right - step * ((n - 1 - i) as f32 - slide);
-            let share = if v.is_finite() {
-                (v / max).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
+            let x = w - step * (n - 1 - i) as f32;
+            let share = if v.is_finite() { (v / max).clamp(0.0, 1.0) } else { 0.0 };
             (x, bottom - h * share)
         })
         .collect();
@@ -68,15 +140,5 @@ fn paint(values: &[f32], max: f32, color: Hsla, slide: f32, bounds: Bounds<Pixel
     area.line_to(pt((points[n - 1].0, bottom)));
     area.close();
 
-    let fade = linear_gradient(
-        180.,
-        linear_color_stop(Hsla { a: 0.4, ..color }, 0.),
-        linear_color_stop(Hsla { a: 0.0, ..color }, 1.),
-    );
-    if let Ok(path) = area.build() {
-        window.paint_path(path, fade);
-    }
-    if let Ok(path) = line.build() {
-        window.paint_path(path, color);
-    }
+    Some(Built { series: series.clone(), size: (w, full_h), step, line: line.build().ok(), area: area.build().ok() })
 }
