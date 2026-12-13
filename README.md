@@ -94,7 +94,8 @@ closes, and one left behind by a crash is stopped at the next start.
 
 ## Performance tab
 
-Every device at once, each with its last 60 seconds as a chart. Click a panel (or its sidebar card) to open it full
+Every device at once, each with its last 60 seconds as a chart — kept in memory for a full hour, so a panel opened
+full width charts the whole hour. Click a panel (or its sidebar card) to open it full
 width with details; click again or press Esc to close it.
 
 Each physical disk has its own card and panel, as in Task Manager: "Disk 1 (C:)" with its model, its active time as

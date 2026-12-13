@@ -1,4 +1,5 @@
-//! The last minute of a metric, one point per collector pass, kept on the UI side so a chart never recomputes it.
+//! The last hour of a metric, one point per collector pass, kept on the UI side so a chart never recomputes it.
+//! Charts show the last minute (`POINTS`); an expanded Performance panel shows the whole retained hour.
 
 use std::collections::VecDeque;
 
@@ -6,8 +7,10 @@ use crate::app::Device;
 use crate::format;
 use crate::snapshot::Snapshot;
 
-/// One minute at one snapshot a second.
+/// One minute at one snapshot a second: what the sidebar cards and the collapsed panels chart.
 pub const POINTS: usize = 60;
+/// How many seconds of history are kept in memory: an hour per device (3600 `f32`, already nothing).
+pub const RETAINED: usize = 60 * 60;
 
 /// How long a chart takes to glide one step after a new point.
 pub const SLIDE: std::time::Duration = std::time::Duration::from_millis(250);
@@ -29,7 +32,7 @@ pub struct History {
 
 impl History {
     pub fn push(&mut self, v: f32) {
-        if self.points.len() == POINTS {
+        if self.points.len() == RETAINED {
             self.points.pop_front();
         }
         self.points.push_back(v);
@@ -38,6 +41,12 @@ impl History {
     /// Oldest first.
     pub fn iter(&self) -> impl Iterator<Item = f32> + '_ {
         self.points.iter().copied()
+    }
+
+    /// The newest `n` points, oldest first.
+    pub fn last_n(&self, n: usize) -> Vec<f32> {
+        let skip = self.points.len().saturating_sub(n);
+        self.points.iter().skip(skip).copied().collect()
     }
 
     pub fn last(&self) -> Option<f32> {
@@ -65,17 +74,20 @@ pub fn nice_ceiling(max: f64, floor: f64) -> f64 {
 }
 
 /// What a sidebar card or a Performance panel shows for one device: the latest value, the minute as a chart with
-/// its scale, and how a point of the chart reads in a tooltip. `chart` is `None` while the device has no data yet (or
-/// none at all, as a machine without GPU counters): the card then shows "—", never an invented zero.
+/// its scale, the whole retained hour for an expanded panel, and how a point of the chart reads in a tooltip.
+/// `chart` is `None` while the device has no data yet (or none at all, as a machine without GPU counters): the
+/// card then shows "—", never an invented zero.
 pub struct Reading {
     pub value: String,
     pub chart: Option<(Vec<f32>, f32)>,
+    /// Every retained point on the same scale, for a panel opened full width.
+    pub hour: Option<(Vec<f32>, f32)>,
     pub fmt: fn(f32) -> String,
 }
 
 static EMPTY: History = History { points: VecDeque::new() };
 
-/// Every device's minute.
+/// Every device's retained hour.
 #[derive(Clone, Debug, Default)]
 pub struct Histories {
     pub cpu: History,
@@ -127,7 +139,8 @@ impl Histories {
         };
         Reading {
             value: h.last().map_or_else(|| crate::text::NO_VALUE.into(), fmt),
-            chart: h.last().is_some().then(|| (h.iter().collect(), top)),
+            chart: h.last().is_some().then(|| (h.last_n(POINTS), top)),
+            hour: h.last().is_some().then(|| (h.iter().collect(), top)),
             fmt,
         }
     }
@@ -138,16 +151,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keeps_the_last_sixty_oldest_first() {
+    fn keeps_the_last_hour_oldest_first() {
         let mut h = History::default();
-        for i in 0..70 {
+        for i in 0..RETAINED + 10 {
             h.push(i as f32);
         }
-        assert_eq!(h.iter().count(), 60);
+        assert_eq!(h.iter().count(), RETAINED);
         assert_eq!(h.iter().next(), Some(10.0));
-        assert_eq!(h.iter().last(), Some(69.0));
-        assert_eq!(h.last(), Some(69.0));
-        assert_eq!(h.max(), 69.0);
+        assert_eq!(h.iter().last(), Some((RETAINED + 9) as f32));
+        assert_eq!(h.last(), Some((RETAINED + 9) as f32));
+        assert_eq!(h.max(), (RETAINED + 9) as f32);
+    }
+
+    #[test]
+    fn the_reading_charts_the_last_minute_and_keeps_the_hour() {
+        let mut hs = Histories::default();
+        for i in 0..90 {
+            hs.cpu.push(i as f32);
+        }
+        let r = hs.reading(Device::Cpu);
+        let (minute, _) = r.chart.unwrap();
+        assert_eq!(minute.len(), POINTS);
+        assert_eq!(minute[0], 30.0);
+        let (hour, _) = r.hour.unwrap();
+        assert_eq!(hour.len(), 90);
+        assert_eq!(hour[0], 0.0);
     }
 
     #[test]
