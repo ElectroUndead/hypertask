@@ -31,7 +31,7 @@ Processes tab and 0.6 % on Performance (12 logical cores, release build).
 The texts are in rustyfiles' format, so its maintainer's translation tools work on them: `t!("key")` in `src/text.rs`,
 English in `src/i18n_en.rs`, every key with its FNV-1a id in `locales/_source.json`, and one `locales/<code>.json`
 (`{"<id>": "text"}`) per language. The keys are English for now; Turkish keys and the other languages are the
-maintainer's (gelenmedya/rustyfiles#1156). `locales/ru-RU.json` is there already.
+maintainer's (gelenmedya/rustyfiles#1156). `locales/ru-RU.json` and `locales/vi-VN.json` are there already.
 
 rustyfiles starts the add-on with `--lang <code>`, its own language setting (`system`, `tr`, `en`, `ru-RU`, ...).
 Without it, Windows' display language is used. A missing text falls back to English.
