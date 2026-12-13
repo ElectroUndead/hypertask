@@ -36,21 +36,31 @@ pub fn init(arg: Option<&str>) {
 }
 
 /// The locale file for a language tag: the exact tag ("pt-BR"), then the language alone ("ru" for "ru-RU"). `None` is
-/// English. Turkish has no file: its texts are still the English keys.
+/// English. Turkish has no file: its texts are still the English keys. Chinese has two scripts: a tag like
+/// "zh-TW" (Windows' for Traditional Chinese) picks "zh-Hant", the rest ("zh-CN", "zh-Hans") "zh-Hans", as
+/// rustyfiles' own `match_tag` does, since it starts this add-on with its locale code ("zh-Hans"/"zh-Hant").
 fn match_tag(tag: &str) -> Option<&'static str> {
     let lower = tag.to_ascii_lowercase();
     let lang = lower.split(['-', '_']).next().unwrap_or("");
     if lang == "en" || lang == "tr" {
         return None;
     }
+    let pick = |code: &str| LOCALES.iter().find(|l| l.0.eq_ignore_ascii_case(code)).map(|l| l.0);
+    // exact tag first ("pt-BR", "zh-Hans")
+    if let Some(code) = pick(tag) {
+        return Some(code);
+    }
+    // Chinese: the script decides, not the region (as in rustyfiles' `match_tag`); "_" separators count too.
+    if lang == "zh" {
+        let hant = ["-tw", "-hk", "-mo", "-hant"].iter().any(|s| lower.contains(s))
+            || ["_tw", "_hk", "_mo", "_hant"].iter().any(|s| lower.contains(s));
+        if let Some(code) = pick(if hant { "zh-Hant" } else { "zh-Hans" }) {
+            return Some(code);
+        }
+    }
     LOCALES
         .iter()
-        .find(|l| l.0.eq_ignore_ascii_case(tag))
-        .or_else(|| {
-            LOCALES
-                .iter()
-                .find(|l| l.0.split('-').next().is_some_and(|p| p.eq_ignore_ascii_case(lang)))
-        })
+        .find(|l| l.0.split('-').next().is_some_and(|p| p.eq_ignore_ascii_case(lang)))
         .map(|l| l.0)
 }
 
@@ -195,6 +205,21 @@ mod tests {
         assert_eq!(match_tag("tr"), None);
         assert_eq!(match_tag("xx-YY"), None);
         assert!(uses_decimal_comma("ru-RU") && !uses_decimal_comma("en-GB"));
+    }
+
+    #[test]
+    fn chinese_tags_pick_the_script() {
+        // rustyfiles starts the add-on with its own codes ("zh-Hans"/"zh-Hant"); Windows' tags are regions.
+        assert_eq!(match_tag("zh-Hans"), Some("zh-Hans"));
+        assert_eq!(match_tag("zh-Hant"), Some("zh-Hant"));
+        assert_eq!(match_tag("zh-CN"), Some("zh-Hans"));
+        assert_eq!(match_tag("zh-SG"), Some("zh-Hans"));
+        assert_eq!(match_tag("zh"), Some("zh-Hans"));
+        assert_eq!(match_tag("zh-TW"), Some("zh-Hant"));
+        assert_eq!(match_tag("zh-HK"), Some("zh-Hant"));
+        assert_eq!(match_tag("zh-MO"), Some("zh-Hant"));
+        assert_eq!(match_tag("zh_tw"), Some("zh-Hant"));
+        assert!(!uses_decimal_comma("zh-CN") && !uses_decimal_comma("zh-TW"));
     }
 
     #[test]
