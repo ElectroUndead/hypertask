@@ -808,5 +808,41 @@
   "key": "Couldn't change the shortcut key: {why}",
   "tr": "Couldn't change the shortcut key: {why}",
   "en": "Couldn't change the shortcut key: {why}"
+ },
+ {
+  "id": "7ef48230",
+  "key": "Who is using this file?",
+  "tr": "Who is using this file?",
+  "en": "Who is using this file?"
+ },
+ {
+  "id": "7794ca10",
+  "key": "No process is using it (among the processes this user may see)",
+  "tr": "No process is using it (among the processes this user may see)",
+  "en": "No process is using it (among the processes this user may see)"
+ },
+ {
+  "id": "904e0a9d",
+  "key": "Only the first {n} files were checked; {m} more were not checked",
+  "tr": "Only the first {n} files were checked; {m} more were not checked",
+  "en": "Only the first {n} files were checked; {m} more were not checked"
+ },
+ {
+  "id": "7275fabd",
+  "key": "Restart HyperTask as administrator to also see elevated processes and processes of other users",
+  "tr": "Restart HyperTask as administrator to also see elevated processes and processes of other users",
+  "en": "Restart HyperTask as administrator to also see elevated processes and processes of other users"
+ },
+ {
+  "id": "86d75f27",
+  "key": "(not ended)",
+  "tr": "(not ended)",
+  "en": "(not ended)"
+ },
+ {
+  "id": "d9e3d1e5",
+  "key": "Checking who is using it failed: {error}",
+  "tr": "Checking who is using it failed: {error}",
+  "en": "Checking who is using it failed: {error}"
  }
 ]

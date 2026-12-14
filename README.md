@@ -67,6 +67,13 @@ CPU and 120 MB.
   class.
 - Open file location, Search online (Bing, as Task Manager does) and the program file's Properties, from the context
   menu.
+- "Who is using this file?" (context menu, for a program file) and dropping a file or folder onto the Processes
+  tab both list, through the Restart Manager, the processes holding it open, without needing administrator
+  rights; the dialog's End button ends the processes the user ticked, through the same guarded path as End
+  task, and critical processes are left unticked. When HyperTask runs unelevated, processes of other users
+  and elevated ones are not visible to it, so an empty answer can still miss them. A dropped folder is
+  walked file by file up to 12,000 files and 15 seconds, junctions are not followed, and the dialog says
+  when the walk stopped early.
 - When access is denied, the message says administrator rights are needed; **Run as administrator** at the bottom of
   the sidebar restarts HyperTask elevated.
 

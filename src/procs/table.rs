@@ -11,7 +11,7 @@ use gpui_kit::*;
 
 use super::heat;
 use super::model::{Row, RowKey, Sort, SortKey, ViewState, build_rows, hold_order};
-use super::view::{Efficiency, EndTask, EndTree, OpenLocation, Properties, SearchOnline};
+use super::view::{Efficiency, EndTask, EndTree, FileLockers, OpenLocation, Properties, SearchOnline};
 use crate::format;
 use crate::icons::IconCache;
 use crate::look::palette::{MetricColors, Palette, metric_colors};
@@ -479,5 +479,6 @@ impl TableDelegate for ProcTable {
         )
         .menu(text::search_online(), Box::new(SearchOnline))
         .menu_with_disabled(text::properties(), Box::new(Properties), row.exe.is_none())
+        .menu_with_disabled(text::who_is_using(), Box::new(FileLockers), row.exe.is_none())
     }
 }

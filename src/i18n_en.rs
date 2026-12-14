@@ -137,4 +137,10 @@ pub const EN: &[(&str, &str)] = &[
     ("Save", "Save"),
     ("Remove", "Remove"),
     ("Couldn't change the shortcut key: {why}", "Couldn't change the shortcut key: {why}"),
+    ("Who is using this file?", "Who is using this file?"),
+    ("No process is using it (among the processes this user may see)", "No process is using it (among the processes this user may see)"),
+    ("Only the first {n} files were checked; {m} more were not checked", "Only the first {n} files were checked; {m} more were not checked"),
+    ("Restart HyperTask as administrator to also see elevated processes and processes of other users", "Restart HyperTask as administrator to also see elevated processes and processes of other users"),
+    ("(not ended)", "(not ended)"),
+    ("Checking who is using it failed: {error}", "Checking who is using it failed: {error}"),
 ];
