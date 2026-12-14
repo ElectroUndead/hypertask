@@ -153,6 +153,7 @@ follows Windows' light or dark mode and accent colour. This copy does not update
 |---|---|
 | <kbd>Delete</kbd> | end the selected process, after a confirmation |
 | <kbd>Esc</kbd> | close an opened Performance panel |
+| hold <kbd>Ctrl</kbd> | keep the process rows in place while their numbers still change, as in Task Manager |
 
 ## Languages
 

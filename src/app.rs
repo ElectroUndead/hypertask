@@ -184,10 +184,14 @@ impl TaskManager {
         .detach();
 
         let mut snapshots = collector::spawn();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             while let Some(snap) = snapshots.next().await {
-                let alive = this.update(cx, |this, cx| {
-                    this.processes.update(cx, |p, cx| p.apply(snap.clone(), cx));
+                let alive = this.update_in(cx, |this, window, cx| {
+                    // Ctrl held keeps the process rows in place (issue 17). Read from the window's modifier state at
+                    // each snapshot rather than from key events, which reach only the focused element; an inactive
+                    // window never holds, so a Ctrl let go elsewhere can't leave the list stuck.
+                    let hold = window.is_window_active() && window.modifiers().control;
+                    this.processes.update(cx, |p, cx| p.apply(snap.clone(), hold, cx));
                     this.histories.push(&snap);
                     this.last = Some(snap);
                     this.pushed_at = Some(std::time::Instant::now());

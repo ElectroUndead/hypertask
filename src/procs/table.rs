@@ -10,7 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::heat;
-use super::model::{Row, RowKey, Sort, SortKey, ViewState, build_rows};
+use super::model::{Row, RowKey, Sort, SortKey, ViewState, build_rows, hold_order};
 use super::view::{Efficiency, EndTask, EndTree, OpenLocation, Properties, SearchOnline};
 use crate::format;
 use crate::icons::IconCache;
@@ -114,6 +114,15 @@ impl ProcTable {
             Some(s) => build_rows(s, &self.view),
             None => Vec::new(),
         };
+    }
+
+    /// As `rebuild`, with the rows kept in their places (Ctrl held, see `hold_order`).
+    pub fn rebuild_held(&mut self) {
+        let fresh = match &self.snap {
+            Some(s) => build_rows(s, &self.view),
+            None => Vec::new(),
+        };
+        self.rows = hold_order(&self.rows, fresh);
     }
 
     pub fn selected_row(&self) -> Option<&Row> {
