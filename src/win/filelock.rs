@@ -82,10 +82,6 @@ fn ticks_of(ft: FILETIME) -> u64 {
     ((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64
 }
 
-fn os_error_text(err: windows::Win32::Foundation::WIN32_ERROR) -> String {
-    windows::core::Error::from(err).to_string()
-}
-
 /// Ends the Restart Manager session when the scope drops. The session handle is
 /// released however the query inside went.
 struct Session(u32);
@@ -186,15 +182,8 @@ pub fn holders_of(paths: &[PathBuf]) -> Result<Answer, String> {
         return Ok(answer);
     }
 
-    let mut handle = 0u32;
-    let mut key = [0u16; 33];
-    let started = unsafe { RmStartSession(&mut handle, None, PWSTR(key.as_mut_ptr())) };
-    if started.is_err() {
-        return Err(os_error_text(started));
-    }
-    let session = Session(handle);
     answer.skipped = files.len();
-    let (rows, asked) = question(&session, &files, deadline);
+    let (rows, asked) = question(&files, deadline);
     answer.asked = asked;
     answer.skipped -= asked.min(answer.skipped);
     if Instant::now() >= deadline {
@@ -223,21 +212,33 @@ fn holder_of(row: RM_PROCESS_INFO) -> Holder {
 
 /// Asks the Manager about `files`, in groups of `REGISTRATION_GROUP`, and
 /// returns every process it reports plus how many files it was actually asked
-/// about. A group the Manager rejects is halved and retried: registering a file
-/// held by a process the Manager cannot inspect fails the whole call, so one
-/// such file must not hide the answer for all the others in its group. A single
-/// file that still fails counts as not asked about. The deadline bounds the
-/// retrying: files unasked by then are left out entirely.
-fn question(session: &Session, files: &[PathBuf], deadline: Instant) -> (Vec<RM_PROCESS_INFO>, usize) {
-    let wides: Vec<Vec<u16>> = files.iter().map(|p| wide_of(p)).collect();
+/// about. Each group is asked in its own session: `RmRegisterResources` adds
+/// to the session's list and `RmGetList` reports on everything registered so
+/// far, so one shared session would make every later group fail once a bad
+/// file is in it, and would re-report earlier holders at every step. A group
+/// the Manager rejects is halved and retried; each attempt gets a fresh
+/// session, so the halves start clean. A single file that still fails counts
+/// as not asked about. The deadline bounds the retrying: files unasked by
+/// then are left out entirely.
+fn question(files: &[PathBuf], deadline: Instant) -> (Vec<RM_PROCESS_INFO>, usize) {
+    question_with_ask(files, deadline, ask_group)
+}
+
+/// `question` with the asking step given, so the halving and the skipped count
+/// can be tested without a file the Manager refuses. `ask` registers one group
+/// in its own session and reads it back, or refuses it.
+fn question_with_ask<F>(files: &[PathBuf], deadline: Instant, mut ask: F) -> (Vec<RM_PROCESS_INFO>, usize)
+where
+    F: FnMut(&[PathBuf]) -> Result<Vec<RM_PROCESS_INFO>, ()>,
+{
     let mut rows: Vec<RM_PROCESS_INFO> = Vec::new();
     let mut asked = 0usize;
-    let mut groups: Vec<&[Vec<u16>]> = wides.chunks(REGISTRATION_GROUP).collect();
+    let mut groups: Vec<&[PathBuf]> = files.chunks(REGISTRATION_GROUP).collect();
     while let Some(group) = groups.pop() {
         if Instant::now() >= deadline {
             break;
         }
-        match ask_once(session, group) {
+        match ask(group) {
             Ok(found) => {
                 asked += group.len();
                 rows.extend(found);
@@ -256,15 +257,23 @@ fn question(session: &Session, files: &[PathBuf], deadline: Instant) -> (Vec<RM_
     (rows, asked)
 }
 
-/// Registers `group` in one session and reads the list back. `Err(())` means
-/// the Manager refused the group; the caller decides whether to halve it.
-fn ask_once(session: &Session, group: &[Vec<u16>]) -> Result<Vec<RM_PROCESS_INFO>, ()> {
-    let pointers: Vec<PCWSTR> = group.iter().map(|w| PCWSTR(w.as_ptr())).collect();
+/// One group in its own session: register, read, end. `Err(())` means the
+/// Manager refused the group; the caller decides whether to halve it.
+fn ask_group(group: &[PathBuf]) -> Result<Vec<RM_PROCESS_INFO>, ()> {
+    let mut handle = 0u32;
+    let mut key = [0u16; 33];
+    let started = unsafe { RmStartSession(&mut handle, None, PWSTR(key.as_mut_ptr())) };
+    if started.is_err() {
+        return Err(());
+    }
+    let session = Session(handle);
+    let wides: Vec<Vec<u16>> = group.iter().map(|p| wide_of(p)).collect();
+    let pointers: Vec<PCWSTR> = wides.iter().map(|w| PCWSTR(w.as_ptr())).collect();
     let registered = unsafe { RmRegisterResources(session.0, Some(&pointers), None, None) };
     if registered.is_err() {
         return Err(());
     }
-    read_list(session)
+    read_list(&session)
 }
 
 /// Reads the registered list under `RmGetList`. The count is learned with a
@@ -365,6 +374,36 @@ mod tests {
         );
         let _ = std::fs::remove_file(&held_path);
         let _ = std::fs::remove_file(&free_path);
+    }
+
+    #[test]
+    fn a_refused_group_is_halved_and_the_bad_file_counts_as_skipped() {
+        // The live tests above never make the Manager refuse a group, so the
+        // halving never runs there. Inject the refusal: one path is "bad" and
+        // any group containing it is refused, as a registration fails whole.
+        let bad = PathBuf::from("bad.bin");
+        let good = |n: &str| PathBuf::from(n);
+        let files = vec![good("a.bin"), good("b.bin"), bad.clone(), good("c.bin"), good("d.bin")];
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let (rows, asked) = question_with_ask(&files, deadline, |group| {
+            if group.iter().any(|p| p == &bad) {
+                Err(())
+            } else {
+                Ok(group
+                    .iter()
+                    .map(|p| RM_PROCESS_INFO {
+                        Process: windows::Win32::System::RestartManager::RM_UNIQUE_PROCESS {
+                            dwProcessId: p.file_name().unwrap().to_string_lossy().len() as u32,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    })
+                    .collect())
+            }
+        });
+        assert_eq!(rows.len(), 4, "every good file was asked about once: {rows:?}");
+        assert_eq!(asked, 4, "the bad file alone is not credited as asked");
+        assert_eq!(files.len() - asked, 1, "and alone counts as skipped");
     }
 
     fn temp_folder(tag: &str) -> PathBuf {
