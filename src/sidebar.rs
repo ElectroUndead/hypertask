@@ -21,6 +21,8 @@ pub struct SidebarState {
     pub slide: f32,
     /// The card list's scroll position, kept by `TaskManager` between frames.
     pub scroll: ScrollHandle,
+    /// The shortcut key that opens HyperTask, as "Ctrl+Alt+T"; `None` when there is none.
+    pub shortcut: Option<String>,
 }
 
 /// One device's card. `chart` is `None` while HyperTask doesn't collect that device's load: the card then shows
@@ -142,6 +144,24 @@ pub fn render(state: SidebarState, look: &Look, cx: &mut Context<TaskManager>) -
             .on_click(cx.listener(|this, _, window, cx| this.relaunch_elevated(window, cx)))
             .into_any_element()
     };
+    // the shortcut key (issue 1): what it is, and a click to set or change it
+    let shortcut = h_flex()
+        .id("shortcut-key")
+        .gap_2()
+        .px_3()
+        .py_2()
+        .rounded_md()
+        .text_xs()
+        .text_color(p.text_secondary)
+        .cursor_pointer()
+        .hover(|s| s.bg(p.hover))
+        .child(Icon::new(IconName::Info).path("icons/keyboard.svg").small())
+        .child(div().flex_1().min_w_0().child(match &state.shortcut {
+            Some(key) => text::shortcut_key_is(key).into_any_element(),
+            None => text::shortcut_key().into_any_element(),
+        }))
+        .on_click(cx.listener(|this, _, window, cx| this.open_shortcut_dialog(window, cx)))
+        .into_any_element();
     v_flex()
         .w(px(WIDTH))
         .flex_none()
@@ -186,6 +206,7 @@ pub fn render(state: SidebarState, look: &Look, cx: &mut Context<TaskManager>) -
         .child(div().flex_none().h(px(1.)).mx_1().my_2().bg(p.divider))
         .children(nav.into_iter().map(|item| div().flex_none().child(item)))
         .child(div().flex_1())
+        .child(div().flex_none().child(shortcut))
         .child(div().flex_none().child(elevation))
         .into_any_element()
 }

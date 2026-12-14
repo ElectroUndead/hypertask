@@ -750,6 +750,66 @@
   "en": "Sent"
  },
  {
+  "id": "9f999e80",
+  "key": "Opens HyperTask from anywhere",
+  "tr": "Opens HyperTask from anywhere",
+  "en": "Opens HyperTask from anywhere"
+ },
+ {
+  "id": "da922ee0",
+  "key": "Shortcut key",
+  "tr": "Shortcut key",
+  "en": "Shortcut key"
+ },
+ {
+  "id": "d74fa525",
+  "key": "Shortcut key: {key}",
+  "tr": "Shortcut key: {key}",
+  "en": "Shortcut key: {key}"
+ },
+ {
+  "id": "42eae5ea",
+  "key": "Press the keys that should open HyperTask: Ctrl and Alt with a letter, a digit or F1 to F12. HyperTask puts itself in the Start menu with them, so they work while it is closed too.",
+  "tr": "Press the keys that should open HyperTask: Ctrl and Alt with a letter, a digit or F1 to F12. HyperTask puts itself in the Start menu with them, so they work while it is closed too.",
+  "en": "Press the keys that should open HyperTask: Ctrl and Alt with a letter, a digit or F1 to F12. HyperTask puts itself in the Start menu with them, so they work while it is closed too."
+ },
+ {
+  "id": "43fa43db",
+  "key": "Press the keys…",
+  "tr": "Press the keys…",
+  "en": "Press the keys…"
+ },
+ {
+  "id": "4c6de666",
+  "key": "Use Ctrl and Alt with a letter, a digit or F1 to F12",
+  "tr": "Use Ctrl and Alt with a letter, a digit or F1 to F12",
+  "en": "Use Ctrl and Alt with a letter, a digit or F1 to F12"
+ },
+ {
+  "id": "6f400461",
+  "key": "Another program already uses {key}, so it may not open HyperTask",
+  "tr": "Another program already uses {key}, so it may not open HyperTask",
+  "en": "Another program already uses {key}, so it may not open HyperTask"
+ },
+ {
+  "id": "4d2d5d68",
+  "key": "Save",
+  "tr": "Save",
+  "en": "Save"
+ },
+ {
+  "id": "21a5901d",
+  "key": "Remove",
+  "tr": "Remove",
+  "en": "Remove"
+ },
+ {
+  "id": "c9fe177f",
+  "key": "Couldn't change the shortcut key: {why}",
+  "tr": "Couldn't change the shortcut key: {why}",
+  "en": "Couldn't change the shortcut key: {why}"
+ },
+ {
   "id": "5f3c9d2a",
   "key": "−{m} min",
   "tr": "−{m} min",
