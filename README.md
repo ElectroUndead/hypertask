@@ -155,6 +155,12 @@ follows Windows' light or dark mode and accent colour. This copy does not update
 | <kbd>Esc</kbd> | close an opened Performance panel |
 | hold <kbd>Ctrl</kbd> | keep the process rows in place while their numbers still change, as in Task Manager |
 
+HyperTask can also open from anywhere, even while it is closed. Click **Shortcut key** at the bottom of the sidebar
+and press Ctrl+Alt with a letter, a digit or F1 to F12. HyperTask then puts a `HyperTask.lnk` with those keys in your
+Start menu, and Windows starts it (or brings the open window forward) when you press them. Nothing of HyperTask's runs
+in the background for it. After an update moves the add-on to a new folder, the next start points the shortcut at the
+new copy. **Remove** in the same dialog takes the shortcut out again.
+
 ## Languages
 
 The texts are kept in rustyfiles' format, so its translation tools work on them: `t!("key")` in `src/text.rs`, the
