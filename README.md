@@ -182,6 +182,9 @@ cargo build --release
 The program is `target\release\hypertask.exe`. `cargo test` runs the tests, and `cargo run` starts a debug build. CI
 runs the tests and clippy and builds for x64 and ARM64 on every push; a tag makes the release zips with their SHA-256.
 
+Want to send a change? [CONTRIBUTING.md](CONTRIBUTING.md) says what makes a pull request easy to take, and
+[AGENTS.md](AGENTS.md) is the same for AI coding tools.
+
 ## License
 
 [MIT](LICENSE)
