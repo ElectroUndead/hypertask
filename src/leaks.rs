@@ -34,7 +34,9 @@ const MIN_SPAN: Duration = Duration::from_secs(10 * 60);
 const EXTREME_HANDLES: u32 = 100_000;
 /// Live children from which a parent is flagged, apart from Windows' own hosts (see `is_system_host`).
 const MIN_CHILDREN: usize = 25;
-/// Idle leftovers of one program from which its members are flagged.
+/// Leftovers of one program from which its members are flagged. Five is the smallest group that cannot
+/// be one program's normal children coming and going (a browser keeps a handful of idle helpers for
+/// seconds, not ten minutes), so a single spare helper never reads as a leak on its own.
 const MIN_ORPHANS: usize = 5;
 /// Processor time (100 ns ticks) a process may use and still count as idle: a millisecond over the span.
 const IDLE_CPU_ALLOWANCE: u64 = 10_000;
@@ -63,6 +65,11 @@ struct Instance {
     idle_since: Option<(Instant, u64)>,
     /// `(when, handles)` sampled every `RECORD_EVERY`.
     series: VecDeque<(Instant, u32)>,
+    /// Whether the last recorded sample called this count growing. The finding is judged on a recorded
+    /// sample and then kept until the next one, so it does not blink on the passes in between: a rise
+    /// needs a full `MIN_SPAN` of samples, and passes land a little after each whole second, so on the
+    /// passes between samples the window is always a few seconds short of it.
+    rising: bool,
 }
 
 impl Instance {
@@ -81,25 +88,34 @@ impl Instance {
         }
     }
 
-    /// The rise between the floors of the two halves of the last ten minutes. A floor is the smallest
-    /// count in its half, so a brief dip does not hide a rise and a brief spike does not fake one. The
-    /// rise must clear both a fixed step and half the first floor, so a busy program whose count merely
-    /// moves around (a browser opening tabs) is not called growing. Only the last `MIN_SPAN` is read, so
-    /// a process that climbed earlier and then levelled off stops being flagged.
-    fn rising(&self, now: Instant) -> bool {
-        let window: Vec<(Instant, u32)> = self
-            .series
-            .iter()
-            .copied()
-            .filter(|(at, _)| now.saturating_duration_since(*at) <= MIN_SPAN)
-            .collect();
-        if window.len() < 4 {
-            return false;
-        }
-        let (Some(&(first_at, _)), Some(&(last_at, _))) = (window.first(), window.last()) else {
+    /// The rise between the floors of the two halves of the last ten minutes of samples. A floor is the
+    /// smallest count in its half, so a brief dip does not hide a rise and a brief spike does not fake
+    /// one. The rise must clear both a fixed step and half the first floor, so a busy program whose
+    /// count merely moves around (a browser opening tabs) is not called growing. The window ends at the
+    /// newest sample and reaches back one sample past the ten minutes, so a process that climbed earlier
+    /// and then levelled off stops being flagged once the climb leaves it, and samples recorded every
+    /// 30 to 31 seconds still span the ten minutes (twenty intervals at 30.5 s come to just over 600 s,
+    /// leaving only nineteen inside the window, spanning about 580 s; the one older sample at the head
+    /// completes the span).
+    fn rising(&self) -> bool {
+        let Some(&(last_at, _)) = self.series.back() else {
             return false;
         };
-        let span = last_at.saturating_duration_since(first_at);
+        let mut window: Vec<(Instant, u32)> = Vec::new();
+        for &(at, n) in self.series.iter().rev() {
+            window.push((at, n));
+            if last_at.saturating_duration_since(at) > MIN_SPAN {
+                break;
+            }
+        }
+        window.reverse();
+        if window.len() < 5 {
+            return false;
+        }
+        let (Some(&(first_at, _)), Some(&(newest_at, _))) = (window.first(), window.last()) else {
+            return false;
+        };
+        let span = newest_at.saturating_duration_since(first_at);
         if span < MIN_SPAN {
             return false;
         }
@@ -135,7 +151,10 @@ impl LeakWatch {
     }
 
     /// Observes one collection pass and returns the processes to mark, by kind. Handles outrank children,
-    /// which outrank leftovers: a process gets one sign, for its clearest problem.
+    /// which outrank leftovers: a process gets one sign, for its clearest problem. A process can only
+    /// carry one kind here (the map is keyed by process), so if it is both rising in handles and a
+    /// parent of many children, only the handles show; the children count is still true, it just has no
+    /// second sign to put it on.
     pub fn observe(&mut self, now: Instant, rows: &[Obs]) -> HashMap<ProcKey, LeakKind> {
         let live: HashSet<ProcKey> = rows.iter().map(|r| r.key).collect();
         self.instances.retain(|k, _| live.contains(k));
@@ -162,16 +181,29 @@ impl LeakWatch {
             let inst = self.instances.entry(r.key).or_default();
             let idle = inst.idle_span(now, r.cpu_time);
             if record {
-                while inst.series.front().is_some_and(|(at, _)| now.saturating_duration_since(*at) > RETAIN) {
-                    inst.series.pop_front();
-                }
                 inst.series.push_back((now, r.handles));
+                // trim, keeping one sample older than the window at the head (see `rising`) and the
+                // retained hour behind it; the hour is what the series keeps, the ten minutes is what
+                // the rise is judged on
+                while inst.series.len() > 2 {
+                    let newest = inst.series.back().map(|(at, _)| *at).unwrap_or(now);
+                    let second = inst.series[1].0;
+                    if newest.saturating_duration_since(inst.series[0].0) > RETAIN
+                        || (newest.saturating_duration_since(inst.series[0].0) > MIN_SPAN
+                            && newest.saturating_duration_since(second) > MIN_SPAN)
+                    {
+                        inst.series.pop_front();
+                    } else {
+                        break;
+                    }
+                }
+                inst.rising = inst.rising();
             }
             // System (pid 4) holds handles for the whole machine; its count says nothing about a leak.
             if r.pid > 4 {
                 if r.handles >= EXTREME_HANDLES {
                     findings.insert(r.key, LeakKind::ExtremeHandles);
-                } else if inst.rising(now) {
+                } else if inst.rising {
                     findings.insert(r.key, LeakKind::Handles);
                 }
             }
@@ -271,6 +303,37 @@ mod tests {
                 assert!(!found.contains_key(&key(42, 10)), "flagged early at step {step}");
             } else {
                 assert_eq!(found.get(&key(42, 10)), Some(&LeakKind::Handles));
+            }
+        }
+    }
+
+    #[test]
+    fn a_rise_is_judged_on_samples_taken_a_little_late_and_held_between_them() {
+        // Real passes land a little after each whole second, so samples come every 30.5 s: twenty
+        // intervals come to just over 600 s, and the nineteen inside the ten minutes span only about
+        // 580 s, which the old window check never accepted. The finding must also hold on the passes
+        // between samples, where no new sample arrives to judge it again.
+        let t0 = Instant::now();
+        let mut watch = LeakWatch::new();
+        let step = Duration::from_millis(30_500);
+        for s in 0..=20u32 {
+            let at = t0 + step * s;
+            let handles = 1_000 + 100 * s;
+            let rows = vec![obs(42, None, 10, 0, handles, None)];
+            let found = watch.observe(at, &rows);
+            if s < 20 {
+                assert!(!found.contains_key(&key(42, 10)), "flagged early at sample {s}");
+            } else {
+                assert_eq!(found.get(&key(42, 10)), Some(&LeakKind::Handles), "not flagged once the span is there");
+            }
+            // passes in between the samples judge nothing new: the finding (once there) stays
+            let between = watch.observe(at + Duration::from_secs(7), &rows);
+            if s == 20 {
+                assert_eq!(
+                    between.get(&key(42, 10)),
+                    Some(&LeakKind::Handles),
+                    "the finding blinked out between samples"
+                );
             }
         }
     }
