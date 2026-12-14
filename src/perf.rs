@@ -212,16 +212,23 @@ const PANEL_WIDTH_PX: usize = 1400;
 
 /// `values` thinned to at most `width` points for drawing, keeping both ends and each bucket's peak, so a
 /// one-second spike still shows. The tooltip's seconds are not thinned: hover still names every second.
-fn decimated(values: &[f32], width: usize) -> Vec<f32> {
+/// Buckets are counted from the newest point, so a new second joins the newest bucket instead of shifting
+/// every boundary and making the thinned line shimmer as it glides. Returns the drawn points and how many
+/// seconds each one stands for, for [`sparkline`]'s step.
+fn decimated(values: &[f32], width: usize) -> (Vec<f32>, usize) {
     if values.len() <= width.max(2) {
-        return values.to_vec();
+        return (values.to_vec(), 1);
     }
     let width = width.max(2);
     let bucket = values.len().div_ceil(width);
-    let mut out: Vec<f32> = values.chunks(bucket).map(|b| b.iter().copied().fold(f32::MIN, f32::max)).collect();
+    let mut out: Vec<f32> = values
+        .rchunks(bucket)
+        .map(|b| b.iter().copied().fold(f32::MIN, f32::max))
+        .collect();
+    out.reverse();
     out[0] = values[0];
     *out.last_mut().unwrap() = *values.last().unwrap();
-    out
+    (out, bucket)
 }
 
 /// The curve is the own monotone sparkline: AreaChart's only smooth curve (natural) swings below 0 and above 100.
@@ -278,15 +285,17 @@ fn chart(
             div()
                 .absolute()
                 .inset_0()
-                // an opened panel's hour is drawn thinned to the chart's width; the tooltip above still
-                // carries every second, so hover reads the exact second and value
-                .child(sparkline(
-                    if sparse { decimated(&values, PANEL_WIDTH_PX) } else { values.clone() },
-                    top,
-                    span,
-                    color,
-                    slide,
-                )),
+                // an opened panel's hour is drawn thinned to the chart's width, each drawn point standing
+                // for `bucket` seconds; the tooltip above still carries every second, so hover reads the
+                // exact second and value
+                .child({
+                    let (drawn, bucket) = if sparse {
+                        decimated(&values, PANEL_WIDTH_PX)
+                    } else {
+                        (values.clone(), 1)
+                    };
+                    sparkline(drawn, top, span, bucket, color, slide)
+                }),
         )
         .child(
             div()
@@ -449,13 +458,28 @@ mod tests {
     fn the_hour_is_decimated_to_the_chart_width_keeping_its_peaks() {
         let mut hour: Vec<f32> = (0..RETAINED).map(|i| (i % 7) as f32).collect();
         hour[1000] = 99.0;
-        let d = decimated(&hour, PANEL_WIDTH_PX);
+        let (d, bucket) = decimated(&hour, PANEL_WIDTH_PX);
         assert!(d.len() <= PANEL_WIDTH_PX, "{}", d.len());
+        assert_eq!(bucket, RETAINED.div_ceil(PANEL_WIDTH_PX));
         assert_eq!(*d.first().unwrap(), hour[0]);
         assert_eq!(*d.last().unwrap(), *hour.last().unwrap());
         assert!(d.contains(&99.0), "the one-second spike survives thinning");
-        // a minute is already narrower than its chart: drawn whole
+        // a minute is already narrower than its chart: drawn whole, one second a point
         let minute: Vec<f32> = (0..POINTS).map(|i| i as f32).collect();
-        assert_eq!(decimated(&minute, PANEL_WIDTH_PX), minute);
+        assert_eq!(decimated(&minute, PANEL_WIDTH_PX), (minute.clone(), 1));
+    }
+
+    #[test]
+    fn buckets_are_counted_from_the_newest_point() {
+        // A spike's bucket must not move when a second is appended: counted from the newest end, the
+        // appended point joins the newest bucket and every earlier boundary stays put.
+        let mut series: Vec<f32> = (0..100).map(|i| i as f32).collect();
+        series[50] = 500.0;
+        let (before, _) = decimated(&series, 10);
+        series.push(100.0);
+        let (after, _) = decimated(&series, 10);
+        let bucket_of = |drawn: &[f32]| drawn.iter().position(|v| *v == 500.0).unwrap();
+        assert_eq!(bucket_of(&before), bucket_of(&after), "the spike's bucket moved");
+        assert_eq!(before.len(), after.len());
     }
 }
