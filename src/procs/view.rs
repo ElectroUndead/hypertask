@@ -119,8 +119,21 @@ impl ProcessesView {
         cx.notify();
     }
 
-    pub fn apply(&mut self, snap: Arc<Snapshot>, cx: &mut Context<Self>) {
-        self.update_table(cx, move |d| d.snap = Some(snap));
+    /// A new snapshot. `hold` is true while Ctrl is held in the active window: the rows then keep their order
+    /// (issue 17). Only the snapshot is held to it; a search, a sort or a click still rebuilds the list in full.
+    pub fn apply(&mut self, snap: Arc<Snapshot>, hold: bool, cx: &mut Context<Self>) {
+        self.table.update(cx, |t, cx| {
+            let d = t.delegate_mut();
+            d.snap = Some(snap);
+            if hold && !d.rows.is_empty() {
+                d.rebuild_held();
+            } else {
+                d.rebuild();
+            }
+            sync_selection(t, cx);
+            cx.notify();
+        });
+        cx.notify();
     }
 
     fn update_table(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut ProcTable)) {
@@ -134,7 +147,12 @@ impl ProcessesView {
     }
 
     fn set_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
-        self.update_table(cx, move |d| d.view.mode = mode);
+        self.update_table(cx, move |d| {
+            if d.view.mode != mode {
+                crate::state::save_processes(crate::state::Processes::from_model(mode, d.view.sort));
+            }
+            d.view.mode = mode;
+        });
     }
 
     /// The processes the selected row stands for and a name to show the user.

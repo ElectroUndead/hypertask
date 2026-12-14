@@ -472,3 +472,36 @@ pub fn unit_ghz() -> &'static str {
 pub fn per_second() -> &'static str {
     t!("/s")
 }
+
+// The shortcut key (issue 1)
+/// The Start menu shortcut's comment, shown in its tooltip.
+pub fn shortcut_description() -> &'static str {
+    t!("Opens HyperTask from anywhere")
+}
+pub fn shortcut_key() -> &'static str {
+    t!("Shortcut key")
+}
+pub fn shortcut_key_is(key: &str) -> String {
+    fill(t!("Shortcut key: {key}"), &[("key", key)])
+}
+pub fn shortcut_explained() -> &'static str {
+    t!("Press the keys that should open HyperTask: Ctrl and Alt with a letter, a digit or F1 to F12. HyperTask puts itself in the Start menu with them, so they work while it is closed too.")
+}
+pub fn shortcut_press() -> &'static str {
+    t!("Press the keys…")
+}
+pub fn shortcut_needs_ctrl_alt() -> &'static str {
+    t!("Use Ctrl and Alt with a letter, a digit or F1 to F12")
+}
+pub fn shortcut_taken(key: &str) -> String {
+    fill(t!("Another program already uses {key}, so it may not open HyperTask"), &[("key", key)])
+}
+pub fn save() -> &'static str {
+    t!("Save")
+}
+pub fn remove() -> &'static str {
+    t!("Remove")
+}
+pub fn shortcut_failed(why: &str) -> String {
+    fill(t!("Couldn't change the shortcut key: {why}"), &[("why", why)])
+}

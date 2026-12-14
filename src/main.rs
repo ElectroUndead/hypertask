@@ -16,9 +16,11 @@ mod icons;
 mod look;
 mod perf;
 mod services;
+mod shortcut;
 mod procs;
 mod sidebar;
 mod snapshot;
+mod state;
 mod text;
 mod win;
 
@@ -40,6 +42,8 @@ fn main() {
         win::single::Claim::Alone => None,
     };
     win::shell::set_restart_args(args.restart_args(std::process::id()));
+    // the view and sort the Processes tab had last time (issue 18): a tiny file, read once before the window opens
+    state::init();
 
     // gpui-kit 0.9.0 registers no icons on its own; the full catalogue, as rustyfiles does (the shield is not in the
     // default set). Icons are embedded in the exe and decoded only when drawn.

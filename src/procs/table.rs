@@ -10,7 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::heat;
-use super::model::{Row, RowKey, Sort, SortKey, ViewMode, ViewState, build_rows};
+use super::model::{Row, RowKey, Sort, SortKey, ViewState, build_rows, hold_order};
 use super::view::{Efficiency, EndTask, EndTree, OpenLocation, Properties, SearchOnline};
 use crate::format;
 use crate::icons::IconCache;
@@ -95,8 +95,12 @@ impl ProcTable {
     pub fn new(icons: IconCache) -> Self {
         Self {
             snap: None,
-            // Windows 11's default: apps, background processes and Windows' own, each by its program name
-            view: ViewState { mode: ViewMode::Types, ..ViewState::default() },
+            // the view and sort of the last time (issue 18); the first time, Windows 11's default: apps, background
+            // processes and Windows' own, each by its program name
+            view: {
+                let saved = crate::state::loaded().processes;
+                ViewState { mode: saved.mode(), sort: saved.sort(), ..ViewState::default() }
+            },
             rows: Vec::new(),
             selected: None,
             icons,
@@ -110,6 +114,15 @@ impl ProcTable {
             Some(s) => build_rows(s, &self.view),
             None => Vec::new(),
         };
+    }
+
+    /// As `rebuild`, with the rows kept in their places (Ctrl held, see `hold_order`).
+    pub fn rebuild_held(&mut self) {
+        let fresh = match &self.snap {
+            Some(s) => build_rows(s, &self.view),
+            None => Vec::new(),
+        };
+        self.rows = hold_order(&self.rows, fresh);
     }
 
     pub fn selected_row(&self) -> Option<&Row> {
@@ -234,8 +247,9 @@ impl TableDelegate for ProcTable {
         }
         if let Some(key) = def.sort {
             col = col.sortable();
-            if key == Sort::default().key {
-                col = col.ascending();
+            // the header shows the sort the table opens with, the remembered one included
+            if key == self.view.sort.key {
+                col = if self.view.sort.desc { col.descending() } else { col.ascending() };
             }
         }
         col
@@ -287,6 +301,7 @@ impl TableDelegate for ProcTable {
             (Some(key), ColumnSort::Descending) => Sort { key, desc: true },
             _ => Sort::default(),
         };
+        crate::state::save_processes(crate::state::Processes::from_model(self.view.mode, self.view.sort));
         self.rebuild();
         // The table is mid-update here; fix the selection once it is done.
         let table = cx.entity();
