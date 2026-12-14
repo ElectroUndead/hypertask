@@ -136,6 +136,8 @@ pub struct TaskManager {
     /// The Performance panel shown open (full width, with details).
     expanded: Option<Device>,
     perf_focus: FocusHandle,
+    /// Where the sidebar's card list is scrolled to, kept between frames.
+    sidebar_scroll: ScrollHandle,
 }
 
 impl TaskManager {
@@ -245,6 +247,7 @@ impl TaskManager {
             pushed_at: None,
             expanded: None,
             perf_focus: cx.focus_handle(),
+            sidebar_scroll: ScrollHandle::new(),
         }
     }
 
@@ -409,6 +412,7 @@ impl Render for TaskManager {
                 elevated: self.elevated,
                 cards: self.cards(),
                 slide,
+                scroll: self.sidebar_scroll.clone(),
             },
             &look,
             cx,
