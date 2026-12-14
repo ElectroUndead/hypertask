@@ -134,7 +134,12 @@ impl ProcessesView {
     }
 
     fn set_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
-        self.update_table(cx, move |d| d.view.mode = mode);
+        self.update_table(cx, move |d| {
+            if d.view.mode != mode {
+                crate::state::save_processes(crate::state::Processes::from_model(mode, d.view.sort));
+            }
+            d.view.mode = mode;
+        });
     }
 
     /// The processes the selected row stands for and a name to show the user.
