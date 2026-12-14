@@ -137,4 +137,11 @@ pub const EN: &[(&str, &str)] = &[
     ("Save", "Save"),
     ("Remove", "Remove"),
     ("Couldn't change the shortcut key: {why}", "Couldn't change the shortcut key: {why}"),
+    ("Health", "Health"),
+    ("Healthy", "Healthy"),
+    ("Failing", "Failing"),
+    ("Temperature", "Temperature"),
+    ("Percentage used", "Percentage used"),
+    ("Available spare", "Available spare"),
+    ("Reallocated sectors", "Reallocated sectors"),
 ];

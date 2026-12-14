@@ -109,6 +109,19 @@ fn hardware_details(device: Device, hw: &Hardware) -> Vec<String> {
                 add(text::capacity(), d.size.map(format::bytes));
                 add(text::disk_type(), d.kind.clone());
                 add(text::system_disk(), Some(if d.system { text::yes() } else { text::no() }.to_string()));
+                if let Some(h) = &d.health {
+                    add(
+                        text::disk_health(),
+                        h.failing
+                            .map(|f| if f { text::disk_failing() } else { text::disk_healthy() }.to_string()),
+                    );
+                    add(text::temperature(), h.temp_c.map(|t| format!("{t} °C")));
+                    add(text::disk_wear_used(), h.wear_used_percent.map(|w| format!("{w}%")));
+                    // a spare of zero on a healthy drive is a controller that does not report one;
+                    // real exhaustion raises the NVMe critical warning the Health row above shows
+                    add(text::disk_spare(), h.spare_percent.filter(|&s| s > 0).map(|s| format!("{s}%")));
+                    add(text::disk_reallocated(), h.reallocated.filter(|&r| r > 0).map(|r| r.to_string()));
+                }
             }
         }
     }
