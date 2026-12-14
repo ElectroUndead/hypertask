@@ -175,6 +175,14 @@ pub fn real_parents(procs: &[ProcInfo]) -> Vec<Option<usize>> {
         .collect()
 }
 
+/// While Ctrl is held the rows stay where they are, as in Task Manager (issue 17), so the row about to be clicked does
+/// not move away. Each row still takes its fresh numbers. A row whose process has ended keeps its last ones, and a new
+/// process waits, until Ctrl is let go: nothing is inserted or removed under the pointer either.
+pub fn hold_order(previous: &[Row], fresh: Vec<Row>) -> Vec<Row> {
+    let mut by_key: HashMap<RowKey, Row> = fresh.into_iter().map(|r| (r.key.clone(), r)).collect();
+    previous.iter().map(|old| by_key.remove(&old.key).unwrap_or_else(|| old.clone())).collect()
+}
+
 pub fn build_rows(snap: &Snapshot, view: &ViewState) -> Vec<Row> {
     match view.mode {
         ViewMode::List => {
@@ -451,6 +459,29 @@ mod tests {
             p(4, Some(3), "chrome.exe", 13, 1.0, 100),
             p(5, Some(1), "Agent.exe", 14, 2.0, 50),
         ])
+    }
+
+    #[test]
+    fn ctrl_held_keeps_the_rows_in_place_with_fresh_numbers() {
+        let by_cpu = ViewState { sort: Sort { key: SortKey::Cpu, desc: true }, ..ViewState::default() };
+        let before = build_rows(&sample(), &by_cpu);
+        let pids = |rows: &[Row]| rows.iter().map(|r| r.pid.unwrap()).collect::<Vec<_>>();
+        assert_eq!(pids(&before), vec![3, 2, 5, 4, 1]);
+
+        // a second later: init.exe is the busiest, chrome.exe (4) has ended and a new process (6) has started
+        let mut procs = sample().procs;
+        procs[0].cpu = 50.0;
+        procs.retain(|p| p.pid != 4);
+        procs.push(p(6, Some(1), "new.exe", 15, 90.0, 10));
+        let later = snap(procs);
+
+        let held = hold_order(&before, build_rows(&later, &by_cpu));
+        assert_eq!(pids(&held), vec![3, 2, 5, 4, 1], "nothing moves, nothing is added or removed");
+        assert_eq!(held[4].cpu, 50.0, "a row that stays takes its fresh numbers");
+        assert_eq!(held[3].cpu, 1.0, "an ended process keeps its last numbers");
+
+        // Ctrl let go: the next snapshot is sorted afresh
+        assert_eq!(pids(&build_rows(&later, &by_cpu)), vec![6, 1, 3, 2, 5]);
     }
 
     #[test]
