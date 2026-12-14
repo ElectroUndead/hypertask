@@ -110,7 +110,7 @@ read the same places.
 
 ## One look with rustyfiles
 
-HyperTask has no theme or settings of its own. It reads rustyfiles' `settings.toml` (`theme`, `accent_color`,
+HyperTask has no theme of its own. It reads rustyfiles' `settings.toml` (`theme`, `accent_color`,
 `backdrop`, `theme_folder`) and the theme folder's `theme.toml`, read-only, and follows changes within about 2 s.
 The Windows accent colour is used unless rustyfiles sets its own; a broken file keeps the previous look. Windows 10 has
 no Mica, so there the window is opaque. The charts' glide follows rustyfiles' Settings › Appearance › Animations (on,
@@ -123,6 +123,9 @@ is used, and a missing text falls back to English.
 
 The settings are looked for in `%APPDATA%\rustyfiles`. Set `RUSTYFILES_CONFIG_DIR` to point HyperTask (and a test copy
 of rustyfiles) at another folder, so trying a theme never touches your real settings.
+
+HyperTask remembers one thing of its own: the Processes tab's view (By type, List or Tree) and the column it is
+sorted by, in `%APPDATA%\hypertask\state.toml`. Set `HYPERTASK_CONFIG_DIR` to keep that file somewhere else.
 
 **One window.** A second start brings the running window forward, restoring it if it is minimized, and exits, so the
 Dock can start the add-on again and again. The first instance owns a named pipe,
