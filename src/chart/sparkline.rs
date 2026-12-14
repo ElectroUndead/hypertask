@@ -4,25 +4,26 @@
 use gpui_kit::*;
 
 use super::monotone::monotone;
-use crate::history::POINTS;
 
-/// Fills its parent. `values` oldest first; `max` is the top of the scale (100 for percent). The newest point sits at
-/// the right edge, so a history shorter than a minute grows in from the right, the way the line will keep moving.
-/// `slide` is the share of one step the line has still to move left after a new point came (1 just after it, 0 once
-/// settled), so the chart glides a step instead of jumping, as Task Manager's do; what leaves the chart is clipped.
-pub fn sparkline(values: Vec<f32>, max: f32, color: Hsla, slide: f32) -> impl IntoElement {
+/// Fills its parent. `values` oldest first; `max` is the top of the scale (100 for percent); `span` is how many
+/// seconds the chart spans, so the oldest value sits at the left edge however many points were kept: a minute
+/// chart's 60 and an opened panel's 3,600 land on the same edges. The newest point sits at the right edge, so
+/// a history shorter than the span grows in from the right, the way the line will keep moving. `slide` is the
+/// share of one step the line has still to move left after a new point came (1 just after it, 0 once settled),
+/// so the chart glides a step instead of jumping, as Task Manager's do; what leaves the chart is clipped.
+pub fn sparkline(values: Vec<f32>, max: f32, span: usize, color: Hsla, slide: f32) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                paint(&values, max, color, slide.clamp(0.0, 1.0), bounds, window)
+                paint(&values, max, span, color, slide.clamp(0.0, 1.0), bounds, window)
             })
         },
     )
     .size_full()
 }
 
-fn paint(values: &[f32], max: f32, color: Hsla, slide: f32, bounds: Bounds<Pixels>, window: &mut Window) {
+fn paint(values: &[f32], max: f32, span: usize, color: Hsla, slide: f32, bounds: Bounds<Pixels>, window: &mut Window) {
     let n = values.len();
     if n < 2 || max <= 0.0 || !max.is_finite() {
         return;
@@ -39,7 +40,9 @@ fn paint(values: &[f32], max: f32, color: Hsla, slide: f32, bounds: Bounds<Pixel
     );
     let right = left + w;
     let bottom = top + h;
-    let step = w / (POINTS - 1) as f32;
+    // one step per second of the span; the newest point is a step's slide left of the right edge, so the line
+    // glides as points arrive. The canvas clips what leaves on the left.
+    let step = w / (span.max(2) - 1) as f32;
     let points: Vec<(f32, f32)> = values
         .iter()
         .enumerate()

@@ -42,6 +42,9 @@ struct Panel {
     chart: Option<(Vec<f32>, f32)>,
     /// How many seconds the chart spans (`POINTS` collapsed, `RETAINED` opened): its points are padded to it.
     span: usize,
+    /// An opened panel draws its hour thinned to the chart's width (`true`); a collapsed panel's minute is
+    /// already narrower than its chart, so it is drawn whole.
+    sparse: bool,
     fmt: fn(f32) -> String,
     /// The device's own name under the label ("AMD Ryzen 5 5600G", "Ethernet"), as Task Manager heads its charts.
     subtitle: Option<String>,
@@ -170,13 +173,14 @@ fn panels(s: &PerfState, look: &Look) -> Vec<Panel> {
                 _ => r.value,
             },
             color: device_color(device, &look.metrics),
-            // an opened panel shows the whole retained hour; every other chart the last minute
+            // an opened panel shows the whole retained hour, built only for it; every other chart the last minute
             chart: if s.expanded == Some(device) {
-                r.hour.clone().or_else(|| r.chart.clone())
+                s.histories.hour(device).or_else(|| r.chart.clone())
             } else {
                 r.chart.clone()
             },
             span: if s.expanded == Some(device) { RETAINED } else { POINTS },
+            sparse: s.expanded == Some(device),
             fmt: r.fmt,
             subtitle: s.hardware.and_then(|hw| subtitle(device, hw)),
             details: {
@@ -202,6 +206,24 @@ fn padded(values: &[f32], span: usize) -> Vec<Point> {
         .collect()
 }
 
+/// How wide an opened panel's chart can be, in pixels: the window is at most about this wide. Drawing more
+/// points than that only spends the glide's frames on segments no pixel can show.
+const PANEL_WIDTH_PX: usize = 1400;
+
+/// `values` thinned to at most `width` points for drawing, keeping both ends and each bucket's peak, so a
+/// one-second spike still shows. The tooltip's seconds are not thinned: hover still names every second.
+fn decimated(values: &[f32], width: usize) -> Vec<f32> {
+    if values.len() <= width.max(2) {
+        return values.to_vec();
+    }
+    let width = width.max(2);
+    let bucket = values.len().div_ceil(width);
+    let mut out: Vec<f32> = values.chunks(bucket).map(|b| b.iter().copied().fold(f32::MIN, f32::max)).collect();
+    out[0] = values[0];
+    *out.last_mut().unwrap() = *values.last().unwrap();
+    out
+}
+
 /// The curve is the own monotone sparkline: AreaChart's only smooth curve (natural) swings below 0 and above 100.
 /// An invisible AreaChart lies on top for the hover tooltip, its points on the same x positions.
 /// A scale's top without a zero fraction: "100%", "5 MB/s", "10 Mbps" (the steps are whole numbers).
@@ -216,12 +238,12 @@ fn chart(
     slide: f32,
     device: Device,
     values: Vec<f32>,
-    scale: (f32, usize),
+    scale: (f32, usize, bool),
     fmt: fn(f32) -> String,
     color: Hsla,
     pal: &crate::look::palette::Palette,
 ) -> AnyElement {
-    let (top, span) = scale;
+    let (top, span, sparse) = scale;
     let hover = AreaChart::new(padded(&values, span))
         .id(("perf-chart", device.id()))
         // the x labels are hidden; they name each point for the tooltip
@@ -256,7 +278,15 @@ fn chart(
             div()
                 .absolute()
                 .inset_0()
-                .child(sparkline(values, top, color, slide)),
+                // an opened panel's hour is drawn thinned to the chart's width; the tooltip above still
+                // carries every second, so hover reads the exact second and value
+                .child(sparkline(
+                    if sparse { decimated(&values, PANEL_WIDTH_PX) } else { values.clone() },
+                    top,
+                    span,
+                    color,
+                    slide,
+                )),
         )
         .child(
             div()
@@ -283,7 +313,7 @@ fn panel(p: Panel, expanded: bool, slide: f32, look: &Look, cx: &mut Context<Tas
     let body = match p.chart {
         Some((values, top)) => div()
             .h(px(if expanded { 200. } else { 120. }))
-            .child(chart(slide, device, values, (top, p.span), p.fmt, p.color, pal))
+            .child(chart(slide, device, values, (top, p.span, p.sparse), p.fmt, p.color, pal))
             .into_any_element(),
         None => div()
             .h(px(if expanded { 200. } else { 120. }))
@@ -376,7 +406,7 @@ pub fn render(
 
 #[cfg(test)]
 mod tests {
-    use super::{POINTS, RETAINED, padded};
+    use super::{PANEL_WIDTH_PX, POINTS, RETAINED, decimated, padded};
 
     #[test]
     fn scale_tops_are_written_whole() {
@@ -413,5 +443,19 @@ mod tests {
         let p = padded(&hour, POINTS);
         assert_eq!(p.len(), POINTS);
         assert_eq!(p[0], (0, Some(10.0)));
+    }
+
+    #[test]
+    fn the_hour_is_decimated_to_the_chart_width_keeping_its_peaks() {
+        let mut hour: Vec<f32> = (0..RETAINED).map(|i| (i % 7) as f32).collect();
+        hour[1000] = 99.0;
+        let d = decimated(&hour, PANEL_WIDTH_PX);
+        assert!(d.len() <= PANEL_WIDTH_PX, "{}", d.len());
+        assert_eq!(*d.first().unwrap(), hour[0]);
+        assert_eq!(*d.last().unwrap(), *hour.last().unwrap());
+        assert!(d.contains(&99.0), "the one-second spike survives thinning");
+        // a minute is already narrower than its chart: drawn whole
+        let minute: Vec<f32> = (0..POINTS).map(|i| i as f32).collect();
+        assert_eq!(decimated(&minute, PANEL_WIDTH_PX), minute);
     }
 }

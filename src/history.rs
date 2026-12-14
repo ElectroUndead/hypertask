@@ -57,6 +57,12 @@ impl History {
     pub fn max(&self) -> f32 {
         self.iter().fold(0.0, f32::max)
     }
+
+    /// The largest of the newest `n` points, 0 when empty: a minute chart scales to its own peak, so a spike
+    /// an hour old cannot flatten it.
+    pub fn last_n_max(&self, n: usize) -> f32 {
+        self.points.iter().rev().take(n).fold(0.0, |a, &b| a.max(b))
+    }
 }
 
 /// The top of a rate chart: the smallest 1, 2 or 5 × 10ⁿ at or above `max`, never below `floor`. A fixed set of steps
@@ -74,14 +80,13 @@ pub fn nice_ceiling(max: f64, floor: f64) -> f64 {
 }
 
 /// What a sidebar card or a Performance panel shows for one device: the latest value, the minute as a chart with
-/// its scale, the whole retained hour for an expanded panel, and how a point of the chart reads in a tooltip.
-/// `chart` is `None` while the device has no data yet (or none at all, as a machine without GPU counters): the
-/// card then shows "—", never an invented zero.
+/// its scale, and how a point of the chart reads in a tooltip. `chart` is `None` while the device has no data yet
+/// (or none at all, as a machine without GPU counters): the card then shows "—", never an invented zero. The hour
+/// is not built here: `reading` runs for every device on every frame, so the full series is made only by
+/// [`Histories::hour`] for the panel that is open.
 pub struct Reading {
     pub value: String,
     pub chart: Option<(Vec<f32>, f32)>,
-    /// Every retained point on the same scale, for a panel opened full width.
-    pub hour: Option<(Vec<f32>, f32)>,
     pub fmt: fn(f32) -> String,
 }
 
@@ -119,14 +124,17 @@ impl Histories {
         }
     }
 
-    pub fn reading(&self, device: Device) -> Reading {
+    /// The device's history and how its rate charts scale: a fixed top for percent devices, and for the network
+    /// the nice ceiling over the peak asked for (`peak` of the points being drawn, so each chart scales to what
+    /// it shows: the minute's peak for `reading`, the hour's for `hour`).
+    fn scaled(&self, device: Device, peak: impl Fn(&History) -> f32) -> (&History, fn(f32) -> String, f32) {
         fn percent(v: f32) -> String {
             format::percent(v)
         }
         fn bits(v: f32) -> String {
             format::bits(v as u64)
         }
-        let (h, fmt, top): (&History, fn(f32) -> String, f32) = match device {
+        match device {
             Device::Cpu => (&self.cpu, percent, 100.0),
             Device::Memory => (&self.mem, percent, 100.0),
             Device::Gpu => (&self.gpu, percent, 100.0),
@@ -135,14 +143,25 @@ impl Histories {
                 Some(h) => (h, percent, 100.0),
                 None => (&EMPTY, percent, 100.0),
             },
-            Device::Network => (&self.net, bits, nice_ceiling(self.net.max() as f64, NET_FLOOR) as f32),
-        };
+            Device::Network => (&self.net, bits, nice_ceiling(peak(&self.net) as f64, NET_FLOOR) as f32),
+        }
+    }
+
+    pub fn reading(&self, device: Device) -> Reading {
+        let (h, fmt, top) = self.scaled(device, |h| h.last_n_max(POINTS));
         Reading {
             value: h.last().map_or_else(|| crate::text::NO_VALUE.into(), fmt),
             chart: h.last().is_some().then(|| (h.last_n(POINTS), top)),
-            hour: h.last().is_some().then(|| (h.iter().collect(), top)),
             fmt,
         }
+    }
+
+    /// Every retained point with the hour's own scale, for a panel opened full width; `None` while the device has
+    /// no data, as [`Histories::reading`]. Built on demand: copying the hour for every device on every frame
+    /// would cost far more than the one open panel ever draws.
+    pub fn hour(&self, device: Device) -> Option<(Vec<f32>, f32)> {
+        let (h, _, top) = self.scaled(device, History::max);
+        h.last().is_some().then(|| (h.iter().collect(), top))
     }
 }
 
@@ -164,7 +183,7 @@ mod tests {
     }
 
     #[test]
-    fn the_reading_charts_the_last_minute_and_keeps_the_hour() {
+    fn the_reading_charts_the_last_minute_and_the_hour_is_kept() {
         let mut hs = Histories::default();
         for i in 0..90 {
             hs.cpu.push(i as f32);
@@ -173,9 +192,23 @@ mod tests {
         let (minute, _) = r.chart.unwrap();
         assert_eq!(minute.len(), POINTS);
         assert_eq!(minute[0], 30.0);
-        let (hour, _) = r.hour.unwrap();
+        let (hour, _) = hs.hour(Device::Cpu).unwrap();
         assert_eq!(hour.len(), 90);
         assert_eq!(hour[0], 0.0);
+    }
+
+    #[test]
+    fn a_spike_an_hour_ago_scales_the_hour_but_not_the_minute() {
+        let mut hs = Histories::default();
+        hs.net.push(200_000_000.0);
+        for _ in 0..POINTS {
+            hs.net.push(2_000_000.0);
+        }
+        // the minute's own peak is 2 Mbit/s, so its chart tops at 2e6; the hour saw 200 Mbit/s, so its
+        // chart tops at 2e8 — each chart scales to the points it draws
+        assert_eq!(hs.reading(Device::Network).chart.unwrap().1, 2_000_000.0);
+        assert_eq!(hs.hour(Device::Network).unwrap().1, 200_000_000.0);
+        assert!(hs.hour(Device::Gpu).is_none());
     }
 
     #[test]
