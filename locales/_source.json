@@ -808,5 +808,77 @@
   "key": "Couldn't change the shortcut key: {why}",
   "tr": "Couldn't change the shortcut key: {why}",
   "en": "Couldn't change the shortcut key: {why}"
+ },
+ {
+  "id": "fd4974f7",
+  "key": "Replace Task Manager",
+  "tr": "Replace Task Manager",
+  "en": "Replace Task Manager"
+ },
+ {
+  "id": "bef6d6c5",
+  "key": "Restore Task Manager",
+  "tr": "Restore Task Manager",
+  "en": "Restore Task Manager"
+ },
+ {
+  "id": "ac8cd654",
+  "key": "Replace Windows' Task Manager with HyperTask? Ctrl+Shift+Esc and every other Task Manager start will open HyperTask instead. Windows will ask for administrator permission. You can restore the default any time from HyperTask.",
+  "tr": "Replace Windows' Task Manager with HyperTask? Ctrl+Shift+Esc and every other Task Manager start will open HyperTask instead. Windows will ask for administrator permission. You can restore the default any time from HyperTask.",
+  "en": "Replace Windows' Task Manager with HyperTask? Ctrl+Shift+Esc and every other Task Manager start will open HyperTask instead. Windows will ask for administrator permission. You can restore the default any time from HyperTask."
+ },
+ {
+  "id": "801fa5eb",
+  "key": "Restore Windows' Task Manager? Ctrl+Shift+Esc will open Windows' Task Manager again. Windows will ask for administrator permission.",
+  "tr": "Restore Windows' Task Manager? Ctrl+Shift+Esc will open Windows' Task Manager again. Windows will ask for administrator permission.",
+  "en": "Restore Windows' Task Manager? Ctrl+Shift+Esc will open Windows' Task Manager again. Windows will ask for administrator permission."
+ },
+ {
+  "id": "1cc12870",
+  "key": "HyperTask now opens in place of Windows' Task Manager",
+  "tr": "HyperTask now opens in place of Windows' Task Manager",
+  "en": "HyperTask now opens in place of Windows' Task Manager"
+ },
+ {
+  "id": "138872e5",
+  "key": "Windows' Task Manager is restored",
+  "tr": "Windows' Task Manager is restored",
+  "en": "Windows' Task Manager is restored"
+ },
+ {
+  "id": "7843e6bd",
+  "key": "The change was cancelled: Windows' Task Manager is unchanged",
+  "tr": "The change was cancelled: Windows' Task Manager is unchanged",
+  "en": "The change was cancelled: Windows' Task Manager is unchanged"
+ },
+ {
+  "id": "dfc76141",
+  "key": "Another program already replaces Task Manager ({value}): HyperTask won't overwrite it",
+  "tr": "Another program already replaces Task Manager ({value}): HyperTask won't overwrite it",
+  "en": "Another program already replaces Task Manager ({value}): HyperTask won't overwrite it"
+ },
+ {
+  "id": "1c4617e7",
+  "key": "The Task Manager replacement could not be changed",
+  "tr": "The Task Manager replacement could not be changed",
+  "en": "The Task Manager replacement could not be changed"
+ },
+ {
+  "id": "235542e6",
+  "key": "Open Windows Task Manager",
+  "tr": "Open Windows Task Manager",
+  "en": "Open Windows Task Manager"
+ },
+ {
+  "id": "7aec0be8",
+  "key": "Administrator rights are required to open Windows Task Manager",
+  "tr": "Administrator rights are required to open Windows Task Manager",
+  "en": "Administrator rights are required to open Windows Task Manager"
+ },
+ {
+  "id": "677644e6",
+  "key": "Could not open Windows Task Manager: {why}.",
+  "tr": "Could not open Windows Task Manager: {why}.",
+  "en": "Could not open Windows Task Manager: {why}."
  }
 ]

@@ -2,6 +2,8 @@
 //! (gelenmedya/rustyfiles#1156); both `--lang ru-RU` and `--lang=ru-RU` are read. Anything else is ignored, so a
 //! newer rustyfiles that passes more does not stop an older add-on from starting.
 
+use crate::elevate::{REPLACE_ARG, RESTORE_ARG, Toggle};
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Args {
     pub lang: Option<String>,
@@ -9,6 +11,9 @@ pub struct Args {
     pub theme: Option<String>,
     /// `--after <pid>`: the instance that restarted this one as administrator; waited for before anything else.
     pub after: Option<u32>,
+    /// `--replace-task-manager` / `--restore-task-manager`: this start is the elevated helper that writes the
+    /// Task Manager replacement and exits (gelenmedya/hypertask#1).
+    pub toggle: Option<Toggle>,
 }
 
 impl Args {
@@ -35,6 +40,14 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Args {
         };
         if name == "--after" {
             out.after = inline.or_else(|| it.next_if(|v| !v.starts_with("--"))).and_then(|v| v.parse().ok());
+            continue;
+        }
+        if name == REPLACE_ARG {
+            out.toggle = Some(Toggle::Replace);
+            continue;
+        }
+        if name == RESTORE_ARG {
+            out.toggle = Some(Toggle::Restore);
             continue;
         }
         let slot = match name.as_str() {
@@ -81,9 +94,27 @@ mod tests {
     }
 
     #[test]
+    fn the_task_manager_toggle_flags_are_read() {
+        assert_eq!(p(&["--replace-task-manager"]).toggle, Some(crate::elevate::Toggle::Replace));
+        assert_eq!(p(&["--restore-task-manager", "--lang", "ru-RU"]).toggle, Some(crate::elevate::Toggle::Restore));
+        assert_eq!(p(&["--replace-task-manager", "--lang", "ru-RU"]).lang.as_deref(), Some("ru-RU"));
+        assert_eq!(Args::default().toggle, None);
+    }
+
+    #[test]
     fn unknown_and_missing_values_are_ignored() {
         assert_eq!(p(&["--future", "x", "--lang"]), Args::default());
         assert_eq!(p(&["--lang", "--theme", "dark"]).lang, None);
         assert_eq!(p(&["--lang", "--theme", "dark"]).theme.as_deref(), Some("dark"));
+    }
+
+    /// From #14: when Windows launches HyperTask as the Task Manager replacement, it passes this exe's path
+    /// as the first argument; the parser must not let it swallow the options that follow.
+    #[test]
+    fn ifeo_target_path_argument_is_ignored() {
+        let a = p(&[r"C:\Windows\System32\taskmgr.exe", "--lang", "fr-FR"]);
+        assert_eq!(a.lang.as_deref(), Some("fr-FR"));
+        assert_eq!(a.theme, None);
+        assert_eq!(a.after, None);
     }
 }

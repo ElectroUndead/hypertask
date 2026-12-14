@@ -2,15 +2,18 @@
 
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::System::Diagnostics::Debug::DebugActiveProcessStop;
+use windows::Win32::System::Threading::{
+    CreateProcessW, DEBUG_ONLY_THIS_PROCESS, GetCurrentProcess, OpenProcessToken, PROCESS_INFORMATION, STARTUPINFOW,
+};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{PCWSTR, w};
+use windows::core::{PCWSTR, PWSTR, w};
 
 /// Opens Explorer with the file selected.
 pub fn reveal(path: &Path) -> std::io::Result<()> {
@@ -66,6 +69,64 @@ pub fn open_services_console() {
     }
 }
 
+/// The Windows Task Manager (`%SystemRoot%\System32\taskmgr.exe`), started the way that bypasses the IFEO
+/// `Debugger` value entirely: `CreateProcess` with `DEBUG_ONLY_THIS_PROCESS`, then an immediate detach, so
+/// Windows starts the real program from its full path and never consults the value (from #14; it supersedes
+/// the renamed-copy idea, which does not start on recent Windows — see `win::replace`). Whether the
+/// replacement is on or not, this opens the real one; the sidebar's row reports a failure as a toast.
+pub fn open_windows_task_manager() -> Result<(), String> {
+    let exe = system_taskmgr_path();
+    let exe_w: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut cmd_w: Vec<u16> = format!("\"{}\"", exe.display()).encode_utf16().chain(Some(0)).collect();
+    let si = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut pi = PROCESS_INFORMATION::default();
+
+    // SAFETY: `exe_w` and `cmd_w` are NUL-terminated UTF-16 buffers outliving `CreateProcessW`.
+    let created = unsafe {
+        CreateProcessW(
+            PCWSTR(exe_w.as_ptr()),
+            Some(PWSTR(cmd_w.as_mut_ptr())),
+            None,
+            None,
+            false,
+            DEBUG_ONLY_THIS_PROCESS,
+            None,
+            None,
+            &si,
+            &mut pi,
+        )
+    };
+    if let Err(e) = created {
+        use windows::Win32::Foundation::ERROR_ELEVATION_REQUIRED;
+        if e.code() == ERROR_ELEVATION_REQUIRED.to_hresult() {
+            return Err(crate::text::taskmgr_needs_admin().to_string());
+        }
+        return Err(e.to_string());
+    }
+
+    // SAFETY: `pi.dwProcessId`, `pi.hThread`, and `pi.hProcess` were initialized by `CreateProcessW`.
+    unsafe {
+        let detach = DebugActiveProcessStop(pi.dwProcessId);
+        let _ = CloseHandle(pi.hThread);
+        let _ = CloseHandle(pi.hProcess);
+        detach.map_err(|e| e.to_string())
+    }
+}
+
+fn system_taskmgr_path() -> PathBuf {
+    use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut buf = [0u16; 260];
+    // SAFETY: `buf` is valid for `buf.len()` UTF-16 code units.
+    let len = unsafe { GetSystemDirectoryW(Some(&mut buf)) } as usize;
+    if len > 0 && len < buf.len() {
+        return PathBuf::from(String::from_utf16_lossy(&buf[..len])).join("taskmgr.exe");
+    }
+    PathBuf::from(r"C:\Windows\System32\taskmgr.exe")
+}
+
 /// Whether HyperTask runs with an elevated (administrator) token.
 pub fn is_elevated() -> bool {
     unsafe {
@@ -96,9 +157,10 @@ pub fn set_restart_args(args: Vec<String>) {
     let _ = RESTART_ARGS.set(args);
 }
 
-/// One command line from arguments that hold no '"' (language codes, theme names, numbers).
+/// One command line from arguments that hold no '\"' (language codes, theme names, numbers). The quoting
+/// itself lives in `win::elevate::quote_args`, shared with the replacement's helper.
 fn command_line(args: &[String]) -> String {
-    args.iter().map(|a| format!("\"{a}\"")).collect::<Vec<_>>().join(" ")
+    crate::win::elevate::quote_args(args)
 }
 
 /// Starts a new HyperTask with the UAC prompt. Returns false when the user declined the prompt
