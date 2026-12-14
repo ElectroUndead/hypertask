@@ -10,5 +10,6 @@ pub mod process;
 pub mod registry;
 pub mod services;
 pub mod shell;
+pub mod shortcut;
 pub mod single;
 pub mod sysproc;

@@ -16,6 +16,7 @@ mod icons;
 mod look;
 mod perf;
 mod services;
+mod shortcut;
 mod procs;
 mod sidebar;
 mod snapshot;

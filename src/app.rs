@@ -138,6 +138,8 @@ pub struct TaskManager {
     perf_focus: FocusHandle,
     /// Where the sidebar's card list is scrolled to, kept between frames.
     sidebar_scroll: ScrollHandle,
+    /// HyperTask's Start menu shortcut and its key (issue 1); `None` until it has been read.
+    shortcut: Option<crate::win::shortcut::State>,
 }
 
 impl TaskManager {
@@ -172,6 +174,22 @@ impl TaskManager {
         services.update(cx, |s, cx| s.set_look(&look, cx));
 
         // the firmware table and the graphics adapters take a moment to read: never on the UI thread
+        // the Start menu shortcut: pointed at this copy when an update moved the add-on, then read for the sidebar
+        let shortcut = crate::blocking::run("hypertask-shortcut", || {
+            if let Err(e) = crate::win::shortcut::repair() {
+                log::warn!("could not repair the Start menu shortcut: {e:#}");
+            }
+            crate::win::shortcut::state()
+        });
+        cx.spawn(async move |this, cx| match shortcut.await {
+            Some(Ok(state)) => {
+                let _ = this.update(cx, |this, cx| this.set_shortcut(state, cx));
+            }
+            Some(Err(e)) => log::warn!("could not read the Start menu shortcut: {e:#}"),
+            None => {}
+        })
+        .detach();
+
         let hardware = crate::blocking::run("hypertask-hardware", crate::win::hwinfo::read);
         cx.spawn(async move |this, cx| {
             if let Some(hw) = hardware.await {
@@ -252,6 +270,7 @@ impl TaskManager {
             expanded: None,
             perf_focus: cx.focus_handle(),
             sidebar_scroll: ScrollHandle::new(),
+            shortcut: None,
         }
     }
 
@@ -316,6 +335,25 @@ impl TaskManager {
             crate::look::rf_settings::Animations::Off => false,
             crate::look::rf_settings::Animations::System => !cx.reduce_motion(),
         }
+    }
+
+    pub fn set_shortcut(&mut self, state: crate::win::shortcut::State, cx: &mut Context<Self>) {
+        self.shortcut = Some(state);
+        cx.notify();
+    }
+
+    /// The dialog that records the shortcut key, starting from the key the Start menu shortcut has now.
+    pub fn open_shortcut_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let saved = match &self.shortcut {
+            Some(crate::win::shortcut::State::Ours(key)) => *key,
+            _ => None,
+        };
+        let owner = cx.entity().downgrade();
+        let dialog = cx.new(|cx| crate::shortcut::ShortcutDialog::new(saved, owner, cx));
+        let content = dialog.clone();
+        window.open_dialog(cx, move |d, _, _| d.title(text::shortcut_key()).w(px(440.)).child(content.clone()));
+        // after the dialog has taken focus for itself, so the keys pressed next go to the recorder
+        dialog.update(cx, |d, cx| d.focus(window, cx));
     }
 
     pub fn relaunch_elevated(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -417,6 +455,10 @@ impl Render for TaskManager {
                 cards: self.cards(),
                 slide,
                 scroll: self.sidebar_scroll.clone(),
+                shortcut: match &self.shortcut {
+                    Some(crate::win::shortcut::State::Ours(Some(key))) => Some(key.label()),
+                    _ => None,
+                },
             },
             &look,
             cx,
