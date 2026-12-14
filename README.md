@@ -167,7 +167,7 @@ The texts are kept in rustyfiles' format, so its translation tools work on them:
 English in `src/i18n_en.rs`, every key with its FNV-1a id in `locales/_source.json`, and one `locales/<code>.json`
 (`{"<id>": "text"}`) per language. The keys are English for now; Turkish keys and the other languages are the
 maintainer's ([gelenmedya/rustyfiles#1156](https://github.com/gelenmedya/rustyfiles/issues/1156)). Russian
-(`ru-RU.json`) is there already.
+(`ru-RU.json`) and Vietnamese (`vi-VN.json`) are there already.
 
 ## Build from source
 
