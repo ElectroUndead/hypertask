@@ -10,6 +10,7 @@ mod chart;
 mod collector;
 mod format;
 mod history;
+mod rules;
 mod i18n;
 mod i18n_en;
 mod icons;
@@ -44,6 +45,8 @@ fn main() {
     win::shell::set_restart_args(args.restart_args(std::process::id()));
     // the view and sort the Processes tab had last time (issue 18): a tiny file, read once before the window opens
     state::init();
+    // the remembered per-app rules, likewise: read once here, told to the collector over a channel, never watched
+    rules::init();
 
     // gpui-kit 0.9.0 registers no icons on its own; the full catalogue, as rustyfiles does (the shield is not in the
     // default set). Icons are embedded in the exe and decoded only when drawn.

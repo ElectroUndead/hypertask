@@ -750,6 +750,54 @@
   "en": "Sent"
  },
  {
+  "id": "337fe0b3",
+  "key": "Always use efficiency mode for this app",
+  "tr": "Always use efficiency mode for this app",
+  "en": "Always use efficiency mode for this app"
+ },
+ {
+  "id": "45aa17b3",
+  "key": "Idle",
+  "tr": "Idle",
+  "en": "Idle"
+ },
+ {
+  "id": "c890f625",
+  "key": "Below normal",
+  "tr": "Below normal",
+  "en": "Below normal"
+ },
+ {
+  "id": "58de2772",
+  "key": "Normal",
+  "tr": "Normal",
+  "en": "Normal"
+ },
+ {
+  "id": "7f711ecd",
+  "key": "Above normal",
+  "tr": "Above normal",
+  "en": "Above normal"
+ },
+ {
+  "id": "be0a061d",
+  "key": "High",
+  "tr": "High",
+  "en": "High"
+ },
+ {
+  "id": "32a24747",
+  "key": "Saving the rule failed: {why}",
+  "tr": "Saving the rule failed: {why}",
+  "en": "Saving the rule failed: {why}"
+ },
+ {
+  "id": "16b08314",
+  "key": "Removing a rule does not undo what it set on a running process",
+  "tr": "Removing a rule does not undo what it set on a running process",
+  "en": "Removing a rule does not undo what it set on a running process"
+ },
+ {
   "id": "9f999e80",
   "key": "Opens HyperTask from anywhere",
   "tr": "Opens HyperTask from anywhere",

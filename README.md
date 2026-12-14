@@ -65,6 +65,14 @@ CPU and 120 MB.
 - **Efficiency mode**, as in Windows 11: EcoQoS and the idle priority class for a process or every process of an app,
   marked with a green leaf. Windows 10 can set it but not report it, so there the leaf follows the idle priority
   class.
+- Remembered rules, per app: "Always use efficiency mode for this app" and a priority class (Idle … High; clicking
+  the set one clears it) in the context menu. Rules live in `%APPDATA%\hypertask
+ules.toml` (or
+  `$HYPERTASK_CONFIG_DIR
+ules.toml`), keyed by program file name, and the collector applies them to each new
+  process of that app — and within a second to running ones when a rule changes. Rule efficiency wins over a rule
+  priority, since efficiency mode sets the idle class itself. Removing a rule does not undo what it already set on
+  a running process.
 - Open file location, Search online (Bing, as Task Manager does) and the program file's Properties, from the context
   menu.
 - When access is denied, the message says administrator rights are needed; **Run as administrator** at the bottom of

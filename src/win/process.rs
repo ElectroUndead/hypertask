@@ -9,6 +9,7 @@ use windows::Win32::Foundation::{
 use windows::Win32::System::Threading::{
     GetCurrentProcessId, GetProcessTimes, IsProcessCritical, OpenProcess,
     GetProcessInformation, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, PROCESS_ACCESS_RIGHTS,
+    ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS, PROCESS_CREATION_FLAGS,
     PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_INFORMATION,
     PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_SET_INFORMATION, PROCESS_TERMINATE, ProcessPowerThrottling, SetPriorityClass, SetProcessInformation,
@@ -140,6 +141,45 @@ pub fn set_efficiency(target: ProcKey, on: bool) -> Result<(), KillError> {
     }
 }
 
+/// A process priority class a rule or the menu can ask for (real-time deliberately excluded: it needs
+/// administrator rights and can starve the machine).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Priority {
+    Idle,
+    BelowNormal,
+    Normal,
+    AboveNormal,
+    High,
+}
+
+impl Priority {
+    fn class(self) -> PROCESS_CREATION_FLAGS {
+        match self {
+            Priority::Idle => IDLE_PRIORITY_CLASS,
+            Priority::BelowNormal => BELOW_NORMAL_PRIORITY_CLASS,
+            Priority::Normal => NORMAL_PRIORITY_CLASS,
+            Priority::AboveNormal => ABOVE_NORMAL_PRIORITY_CLASS,
+            Priority::High => HIGH_PRIORITY_CLASS,
+        }
+    }
+}
+
+/// Set one process's priority class, with the same PID-reuse guard as ending it.
+pub fn set_priority(target: ProcKey, priority: Priority) -> Result<(), KillError> {
+    if target.pid <= 4 {
+        return Err(KillError::Protected);
+    }
+    let h = open_with(target.pid, PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION)?;
+    check_identity(&h, target)?;
+    unsafe { SetPriorityClass(h.0, priority.class()) }.map_err(|e| {
+        if e.code() == ERROR_ACCESS_DENIED.to_hresult() {
+            KillError::AccessDenied
+        } else {
+            KillError::Other(e.message())
+        }
+    })
+}
+
 pub fn set_efficiency_all(targets: &[ProcKey], on: bool) -> KillReport {
     let mut report = KillReport::default();
     for t in targets {
@@ -217,6 +257,39 @@ mod tests {
                 Err(KillError::Protected)
             );
         }
+    }
+
+    fn priority_roundtrip(pid: u32) -> Result<(), KillError> {
+        use windows::Win32::System::Threading::GetPriorityClass;
+        let h = open_with(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+        let (mut created, mut exited, mut kernel, mut user) = Default::default();
+        unsafe { GetProcessTimes(h.0, &mut created, &mut exited, &mut kernel, &mut user) }.unwrap();
+        let key = ProcKey {
+            pid,
+            start_time: filetime_ticks(created),
+        };
+        set_priority(key, Priority::BelowNormal)?;
+        assert_eq!(unsafe { GetPriorityClass(h.0) }, BELOW_NORMAL_PRIORITY_CLASS.0);
+        set_priority(key, Priority::Normal)?;
+        assert_eq!(unsafe { GetPriorityClass(h.0) }, NORMAL_PRIORITY_CLASS.0);
+        // a wrong start time is still PID reuse, never an applied change
+        assert_eq!(
+            set_priority(ProcKey { start_time: 1, ..key }, Priority::High),
+            Err(KillError::Reused)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn priority_is_applied_to_a_real_process() {
+        let mut child = std::process::Command::new("cmd")
+            .args(["/c", "ping -n 30 127.0.0.1 >nul"])
+            .spawn()
+            .unwrap();
+        let result = priority_roundtrip(child.id());
+        child.kill().unwrap();
+        let _ = child.wait();
+        result.unwrap();
     }
 
     #[test]

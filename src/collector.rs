@@ -21,10 +21,13 @@ pub const INTERVAL: Duration = Duration::from_secs(1);
 /// fresh data instead of replaying stale ones. The thread ends when the receiver is dropped.
 pub fn spawn() -> mpsc::Receiver<Arc<Snapshot>> {
     let (mut tx, rx) = mpsc::channel::<Arc<Snapshot>>(1);
+    // The Processes menu tells the collector the remembered rules changed over this handoff, when its save
+    // lands; the collector never stats the file, so a slow or roaming profile cannot stall a pass.
+    let rules_rx = crate::rules::channel();
     thread::Builder::new()
         .name("hypertask-collector".into())
         .spawn(move || {
-            let mut state = Collector::new();
+            let mut state = Collector::new(rules_rx);
             loop {
                 let started = Instant::now();
                 // A panic inside one pass (a bug or an odd process) must not kill data collection.
@@ -36,7 +39,7 @@ pub fn spawn() -> mpsc::Receiver<Arc<Snapshot>> {
                     },
                     Err(_) => {
                         log::error!("collection pass panicked; starting over with a fresh state");
-                        state = Collector::new();
+                        state = Collector::new(crate::rules::channel());
                     }
                 }
                 thread::sleep(INTERVAL.saturating_sub(started.elapsed()));
@@ -61,10 +64,14 @@ struct Collector {
     counters: Option<pdh::Counters>,
     /// The per-process network trace runs: only as administrator.
     net: bool,
+    /// Per-app rules from `rules.toml`, read once at start and replaced when the menu's save lands.
+    rules: crate::rules::RuleBook,
+    /// The menu's saves, taken once a pass; its slot is shared with `crate::rules` for the app's lifetime.
+    rules_rx: crate::rules::RulesRx,
 }
 
 impl Collector {
-    fn new() -> Self {
+    fn new(rules_rx: crate::rules::RulesRx) -> Self {
         Self {
             prev: HashMap::new(),
             paths: HashMap::new(),
@@ -78,6 +85,43 @@ impl Collector {
                 && netetw::start()
                     .map_err(|e| log::warn!("per-process network traffic: {e}"))
                     .is_ok(),
+            rules: crate::rules::RuleBook::new(crate::rules::loaded()),
+            rules_rx,
+        }
+    }
+
+    /// Apply the remembered per-app rules. A process whose rule is not on it yet is planned again next
+    /// pass, so a refused application (another user's process, or a process opening) is retried and
+    /// logged, not silently dropped; a rule that applied is not put on again until its program's rule
+    /// changes. Priority first: efficiency mode sets the idle class itself, so it goes last and wins.
+    /// Opening a process per unapplied match is the collector's existing cost class.
+    fn apply_rules(&mut self, procs: &[ProcInfo]) {
+        if let Some(rules) = crate::rules::take(&self.rules_rx) {
+            self.rules.set_rules(rules);
+        }
+        if self.rules.rules().is_empty() {
+            return;
+        }
+        let rows: Vec<(ProcKey, &str)> = procs.iter().map(|p| (p.key(), p.name.as_str())).collect();
+        for (key, rule) in self.rules.plan(&rows) {
+            let mut failed: Option<String> = None;
+            if let Some(priority) = rule.priority
+                && let Err(e) = crate::win::process::set_priority(key, priority.into())
+            {
+                failed = Some(format!("priority: {e}"));
+            }
+            if rule.efficiency
+                && let Err(e) = crate::win::process::set_efficiency(key, true)
+            {
+                failed = Some(match failed {
+                    Some(prior) => format!("{prior}; efficiency: {e}"),
+                    None => format!("efficiency: {e}"),
+                });
+            }
+            match failed {
+                None => self.rules.done(key, rule),
+                Some(why) => log::warn!("the rule for {} could not be applied to pid {}: {why}", rule.name, key.pid),
+            }
         }
     }
 
@@ -188,6 +232,7 @@ impl Collector {
         let live: std::collections::HashSet<&Arc<PathBuf>> = procs.iter().filter_map(|p| p.exe.as_ref()).collect();
         self.descriptions.retain(|k, _| live.contains(k));
         self.prev = prev;
+        self.apply_rules(&procs);
 
         Snapshot {
             taken: now,
@@ -213,7 +258,7 @@ mod tests {
     #[test]
     #[ignore = "diagnostic: prints live data"]
     fn print_live_sample() {
-        let mut c = Collector::new();
+        let mut c = Collector::new(crate::rules::channel());
         c.collect();
         std::thread::sleep(Duration::from_millis(1500));
         let s = c.collect();

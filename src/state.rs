@@ -139,6 +139,12 @@ fn path() -> Option<PathBuf> {
     config_dir_from(std::env::var_os("HYPERTASK_CONFIG_DIR"), std::env::var_os("APPDATA")).map(|d| d.join("state.toml"))
 }
 
+/// The folder HyperTask's own small files live in: `$HYPERTASK_CONFIG_DIR` (a test copy's, so it touches
+/// nothing of the real one), else `%APPDATA%\hypertask`; `None` keeps nothing.
+pub fn config_dir() -> Option<PathBuf> {
+    config_dir_from(std::env::var_os("HYPERTASK_CONFIG_DIR"), std::env::var_os("APPDATA"))
+}
+
 fn config_dir_from(override_dir: Option<std::ffi::OsString>, appdata: Option<std::ffi::OsString>) -> Option<PathBuf> {
     match override_dir.filter(|d| !d.is_empty()) {
         Some(d) => Some(PathBuf::from(d)),

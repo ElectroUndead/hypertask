@@ -11,10 +11,11 @@ use gpui_kit::*;
 
 use super::heat;
 use super::model::{Row, RowKey, Sort, SortKey, ViewState, build_rows, hold_order};
-use super::view::{Efficiency, EndTask, EndTree, OpenLocation, Properties, SearchOnline};
+use super::view::{Efficiency, EndTask, EndTree, OpenLocation, Properties, RuleEfficiency, SearchOnline};
 use crate::format;
 use crate::icons::IconCache;
 use crate::look::palette::{MetricColors, Palette, metric_colors};
+use crate::rules::{PriorityRule, Rule, SetRulePriority};
 use crate::snapshot::Snapshot;
 use crate::text;
 
@@ -89,6 +90,8 @@ pub struct ProcTable {
     /// Set from the window's look (`ProcessesView::set_look`).
     pub palette: Palette,
     pub metrics: MetricColors,
+    /// Per-app rules for the context menu's checkmarks, synced from the view.
+    pub rules: Vec<Rule>,
 }
 
 impl ProcTable {
@@ -106,6 +109,7 @@ impl ProcTable {
             icons,
             palette: Palette::dark(None),
             metrics: metric_colors(true),
+            rules: Vec::new(),
         }
     }
 
@@ -465,19 +469,38 @@ impl TableDelegate for ProcTable {
             return menu;
         }
         let group = matches!(row.key, RowKey::App(_));
-        menu.menu(
-            if group { text::end_app() } else { text::end_task() },
-            Box::new(EndTask),
-        )
-        .menu(text::end_process_tree(), Box::new(EndTree))
-        .menu_with_check(text::efficiency_mode(), row.efficiency, Box::new(Efficiency))
-        .separator()
-        .menu_with_disabled(
-            text::open_file_location(),
-            Box::new(OpenLocation),
-            row.exe.is_none(),
-        )
-        .menu(text::search_online(), Box::new(SearchOnline))
-        .menu_with_disabled(text::properties(), Box::new(Properties), row.exe.is_none())
+        let mut menu = menu
+            .menu(
+                if group { text::end_app() } else { text::end_task() },
+                Box::new(EndTask),
+            )
+            .menu(text::end_process_tree(), Box::new(EndTree))
+            .menu_with_check(text::efficiency_mode(), row.efficiency, Box::new(Efficiency))
+            .separator()
+            .menu_with_disabled(
+                text::open_file_location(),
+                Box::new(OpenLocation),
+                row.exe.is_none(),
+            )
+            .menu(text::search_online(), Box::new(SearchOnline))
+            .menu_with_disabled(text::properties(), Box::new(Properties), row.exe.is_none());
+        // remembered rules are per app: offered only where the program file is known to name it
+        if let Some(name) = row.exe.as_ref().and_then(|e| e.file_name()).map(|f| f.to_string_lossy().to_lowercase()) {
+            let rule = crate::rules::rule_for(&self.rules, &name);
+            menu = menu
+                .separator()
+                .menu_with_check(
+                    text::rule_efficiency(),
+                    rule.is_some_and(|r| r.efficiency),
+                    Box::new(RuleEfficiency),
+                )
+                .menu_with_check(text::priority_idle(), rule.is_some_and(|r| r.priority == Some(PriorityRule::Idle)), Box::new(SetRulePriority(PriorityRule::Idle)))
+                .menu_with_check(text::priority_below_normal(), rule.is_some_and(|r| r.priority == Some(PriorityRule::BelowNormal)), Box::new(SetRulePriority(PriorityRule::BelowNormal)))
+                .menu_with_check(text::priority_normal(), rule.is_some_and(|r| r.priority == Some(PriorityRule::Normal)), Box::new(SetRulePriority(PriorityRule::Normal)))
+                .menu_with_check(text::priority_above_normal(), rule.is_some_and(|r| r.priority == Some(PriorityRule::AboveNormal)), Box::new(SetRulePriority(PriorityRule::AboveNormal)))
+                .menu_with_check(text::priority_high(), rule.is_some_and(|r| r.priority == Some(PriorityRule::High)), Box::new(SetRulePriority(PriorityRule::High)))
+                .label(text::rule_removal_note());
+        }
+        menu
     }
 }

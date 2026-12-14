@@ -302,6 +302,30 @@ pub fn end_app() -> &'static str {
 pub fn efficiency_mode() -> &'static str {
     t!("Efficiency mode")
 }
+pub fn rule_efficiency() -> &'static str {
+    t!("Always use efficiency mode for this app")
+}
+pub fn rule_removal_note() -> &'static str {
+    t!("Removing a rule does not undo what it set on a running process")
+}
+pub fn priority_idle() -> &'static str {
+    t!("Idle")
+}
+pub fn priority_below_normal() -> &'static str {
+    t!("Below normal")
+}
+pub fn priority_normal() -> &'static str {
+    t!("Normal")
+}
+pub fn priority_above_normal() -> &'static str {
+    t!("Above normal")
+}
+pub fn priority_high() -> &'static str {
+    t!("High")
+}
+pub fn rules_failed(why: &str) -> String {
+    fill(t!("Saving the rule failed: {why}"), &[("why", why)])
+}
 pub fn search_online() -> &'static str {
     t!("Search online")
 }
