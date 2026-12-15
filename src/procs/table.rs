@@ -418,6 +418,17 @@ impl TableDelegate for ProcTable {
                         .flex_none(),
                 )
             })
+            // The collector suspects this process is leaking: the sign says so, its tooltip says what.
+            .when_some(row.leak, |el, kind| {
+                el.child(
+                    div()
+                        .id(format!("leak-{:?}", row.key))
+                        .flex_none()
+                        .text_color(self.metrics.warm)
+                        .child("⚠")
+                        .tooltip(move |window, cx| Tooltip::new(text::leak_tooltip(kind)).build(window, cx)),
+                )
+            })
             .when(row.members > 1, |el| {
                 el.child(
                     div()

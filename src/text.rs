@@ -243,6 +243,16 @@ pub fn col_io() -> &'static str {
 pub fn col_io_tooltip() -> &'static str {
     t!("Reads and writes per second through files, devices and pipes: not only the disk")
 }
+/// Why a process row carries the warning sign: what the collector suspects it is leaking.
+pub fn leak_tooltip(kind: crate::snapshot::LeakKind) -> &'static str {
+    use crate::snapshot::LeakKind;
+    match kind {
+        LeakKind::ExtremeHandles => t!("Possible leak: an unusual number of open handles"),
+        LeakKind::Handles => t!("Possible leak: handles keep growing"),
+        LeakKind::Children => t!("Possible leak: many child processes"),
+        LeakKind::Orphans => t!("Possible leak: idle leftovers"),
+    }
+}
 pub fn col_gpu() -> &'static str {
     t!("GPU")
 }

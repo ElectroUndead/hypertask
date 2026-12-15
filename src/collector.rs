@@ -61,6 +61,8 @@ struct Collector {
     counters: Option<pdh::Counters>,
     /// The per-process network trace runs: only as administrator.
     net: bool,
+    /// Leak hints over the passes this collector has seen.
+    leaks: crate::leaks::LeakWatch,
 }
 
 impl Collector {
@@ -78,6 +80,7 @@ impl Collector {
                 && netetw::start()
                     .map_err(|e| log::warn!("per-process network traffic: {e}"))
                     .is_ok(),
+            leaks: crate::leaks::LeakWatch::new(),
         }
     }
 
@@ -126,6 +129,7 @@ impl Collector {
         let mut prev = HashMap::with_capacity(raw.len());
         let mut threads = 0u32;
         let mut procs = Vec::with_capacity(raw.len());
+        let mut leak_rows = Vec::with_capacity(raw.len());
         for r in raw {
             let key = ProcKey {
                 pid: r.pid,
@@ -154,6 +158,15 @@ impl Collector {
             });
             // Idle and System have no program file but are not services: Task Manager lists them as Windows'.
             let windows_component = appinfo::is_windows_component(exe.as_deref().map(|p| p.as_path()), &self.windir);
+            leak_rows.push(crate::leaks::Obs {
+                key,
+                pid: r.pid,
+                parent: r.parent,
+                start_time: r.create_time,
+                cpu_time: r.cpu_time,
+                handles: r.handles,
+                exe: exe.clone(),
+            });
             procs.push(ProcInfo {
                 pid: r.pid,
                 parent: r.parent,
@@ -181,6 +194,8 @@ impl Collector {
                     Some(s) => (io_bytes as f64 / s) as u64,
                     None => 0,
                 },
+                // Set from the whole pass below, once every process is known.
+                leak: None,
             });
         }
         self.paths.retain(|k, _| prev.contains_key(k));
@@ -188,6 +203,13 @@ impl Collector {
         let live: std::collections::HashSet<&Arc<PathBuf>> = procs.iter().filter_map(|p| p.exe.as_ref()).collect();
         self.descriptions.retain(|k, _| live.contains(k));
         self.prev = prev;
+
+        let findings = self.leaks.observe(now, &leak_rows);
+        if !findings.is_empty() {
+            for p in &mut procs {
+                p.leak = findings.get(&p.key()).copied();
+            }
+        }
 
         Snapshot {
             taken: now,
