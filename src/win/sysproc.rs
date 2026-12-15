@@ -30,6 +30,8 @@ pub struct RawProc {
     /// Bytes read + written through any handle: files, devices and pipes, not only the disk.
     pub io_bytes: u64,
     pub threads: u32,
+    /// Open handles. The leak hints count these; reading them costs no extra call, the entry already carries them.
+    pub handles: u32,
     /// 4 is the idle priority class, which efficiency mode sets.
     pub base_priority: i32,
 }
@@ -131,6 +133,7 @@ fn parse(data: &[u8]) -> Vec<RawProc> {
             private_ws: e.working_set_private_size as u64,
             io_bytes: (e.read_transfer_count as u64).saturating_add(e.write_transfer_count as u64),
             threads: e.number_of_threads,
+            handles: e.handle_count,
             base_priority: e.base_priority,
         });
         if e.next_entry_offset == 0 {
