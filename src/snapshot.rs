@@ -34,6 +34,22 @@ pub struct ProcInfo {
     pub gpu: f32,
     /// Bits per second sent + received; `None` unelevated, where Windows doesn't let them be counted.
     pub net_bps: Option<u64>,
+    /// The process looks like it is leaking something (see `leaks`): shown as a warning sign, never hidden.
+    pub leak: Option<LeakKind>,
+}
+
+/// What a process appears to be leaking. A hint from the collector's observation, not a diagnosis: the table
+/// marks it and says why, and leaves the ending to the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeakKind {
+    /// Its handle count is far beyond normal, seen at once.
+    ExtremeHandles,
+    /// Its handle floor kept rising over ten minutes.
+    Handles,
+    /// It has accumulated an unusual number of live child processes.
+    Children,
+    /// One of several idle leftovers of a program whose parent is gone.
+    Orphans,
 }
 
 impl ProcInfo {

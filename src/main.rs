@@ -10,6 +10,7 @@ mod chart;
 mod collector;
 mod format;
 mod history;
+mod leaks;
 mod rules;
 mod i18n;
 mod i18n_en;

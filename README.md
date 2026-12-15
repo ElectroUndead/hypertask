@@ -65,16 +65,25 @@ CPU and 120 MB.
 - **Efficiency mode**, as in Windows 11: EcoQoS and the idle priority class for a process or every process of an app,
   marked with a green leaf. Windows 10 can set it but not report it, so there the leaf follows the idle priority
   class.
+- Leak hints: a warning sign marks a process whose handle count is far beyond normal or keeps rising over the last
+  ten minutes, a parent with an unusual number of live children apart from Windows' own hosts, or one of several
+  idle leftovers of a program whose parent is gone. It is a hint, not a diagnosis: the sign's tooltip says what was
+  seen, and ending the process (or not) stays the user's call.
 - Remembered rules, per app: "Always use efficiency mode for this app" and a priority class (Idle … High; clicking
-  the set one clears it) in the context menu. Rules live in `%APPDATA%\hypertask
-ules.toml` (or
-  `$HYPERTASK_CONFIG_DIR
-ules.toml`), keyed by program file name, and the collector applies them to each new
+  the set one clears it) in the context menu. Rules live in `%APPDATA%\hypertask\rules.toml` (or
+  `$HYPERTASK_CONFIG_DIR\rules.toml`), keyed by program file name, and the collector applies them to each new
   process of that app — and within a second to running ones when a rule changes. Rule efficiency wins over a rule
   priority, since efficiency mode sets the idle class itself. Removing a rule does not undo what it already set on
   a running process.
 - Open file location, Search online (Bing, as Task Manager does) and the program file's Properties, from the context
   menu.
+- "Who is using this file?" (context menu, for a program file) and dropping a file or folder onto the Processes
+  tab both list, through the Restart Manager, the processes holding it open, without needing administrator
+  rights; the dialog's End button ends the processes the user ticked, through the same guarded path as End
+  task, and critical processes are left unticked. When HyperTask runs unelevated, processes of other users
+  and elevated ones are not visible to it, so an empty answer can still miss them. A dropped folder is
+  walked file by file up to 12,000 files and 15 seconds, junctions are not followed, and the dialog says
+  when the walk stopped early.
 - When access is denied, the message says administrator rights are needed; **Run as administrator** at the bottom of
   the sidebar restarts HyperTask elevated.
 
@@ -90,13 +99,15 @@ either way. The session stops when the window closes, and one left behind by a c
 ## Performance
 
 The tab shows every device at once, each with its last 60 seconds as a chart that glides one step left after each new
-point, as Task Manager's charts do. Click a panel, or its card in the sidebar, to open it full width with its details;
-click again or press <kbd>Esc</kbd> to close it. Each physical disk has its own card and panel: "Disk 1 (C:)" with its
-model, active time, read and write speed, response time, capacity, type and whether Windows is on it.
+point, as Task Manager's charts do. The hour is kept in memory, so a panel opened full width charts the whole hour.
+Click a panel, or its card in the sidebar, to open it full width with its details; click again or press <kbd>Esc</kbd>
+to close it. Each physical disk has its own card and panel: "Disk 1 (C:)" with its model, active time, read and write
+speed, response time, capacity, type and whether Windows is on it.
 
 The numbers are the performance counters Windows' own Task Manager reads, all available without administrator rights
 (`src/win/pdh.rs`). Committed and cached memory come from `GetPerformanceInfo`. Disk and network charts scale to the
-nearest 1, 2 or 5 × 10ⁿ above the minute's peak. A value that can't be read yet (a rate needs two samples) shows `—`,
+nearest 1, 2 or 5 × 10ⁿ above the peak of what each chart draws (the minute's for a minute chart, the hour's for an
+opened panel). A value that can't be read yet (a rate needs two samples) shows `—`,
 and a machine without GPU counters says "No data" on the GPU panel.
 
 Beside the charts the panels say what the machine is, read once in the background (`src/win/hwinfo.rs`): the

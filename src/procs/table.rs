@@ -11,7 +11,7 @@ use gpui_kit::*;
 
 use super::heat;
 use super::model::{Row, RowKey, Sort, SortKey, ViewState, build_rows, hold_order};
-use super::view::{Efficiency, EndTask, EndTree, OpenLocation, Properties, RuleEfficiency, SearchOnline};
+use super::view::{Efficiency, EndTask, EndTree, FileLockers, OpenLocation, Properties, RuleEfficiency, SearchOnline};
 use crate::format;
 use crate::icons::IconCache;
 use crate::look::palette::{MetricColors, Palette, metric_colors};
@@ -422,6 +422,17 @@ impl TableDelegate for ProcTable {
                         .flex_none(),
                 )
             })
+            // The collector suspects this process is leaking: the sign says so, its tooltip says what.
+            .when_some(row.leak, |el, kind| {
+                el.child(
+                    div()
+                        .id(format!("leak-{:?}", row.key))
+                        .flex_none()
+                        .text_color(self.metrics.warm)
+                        .child("⚠")
+                        .tooltip(move |window, cx| Tooltip::new(text::leak_tooltip(kind)).build(window, cx)),
+                )
+            })
             .when(row.members > 1, |el| {
                 el.child(
                     div()
@@ -483,7 +494,8 @@ impl TableDelegate for ProcTable {
                 row.exe.is_none(),
             )
             .menu(text::search_online(), Box::new(SearchOnline))
-            .menu_with_disabled(text::properties(), Box::new(Properties), row.exe.is_none());
+            .menu_with_disabled(text::properties(), Box::new(Properties), row.exe.is_none())
+            .menu_with_disabled(text::who_is_using(), Box::new(FileLockers), row.exe.is_none());
         // remembered rules are per app: offered only where the program file is known to name it
         if let Some(name) = row.exe.as_ref().and_then(|e| e.file_name()).map(|f| f.to_string_lossy().to_lowercase()) {
             let rule = crate::rules::rule_for(&self.rules, &name);
