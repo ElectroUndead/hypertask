@@ -85,21 +85,22 @@ impl Collector {
                 && netetw::start()
                     .map_err(|e| log::warn!("per-process network traffic: {e}"))
                     .is_ok(),
-            rules: crate::rules::RuleBook::new(crate::rules::loaded()),
+            rules: crate::rules::RuleBook::new(crate::rules::saved().unwrap_or_else(crate::rules::loaded)),
             rules_rx,
         }
     }
 
-    /// Apply the remembered per-app rules. A process whose rule is not on it yet is planned again next
-    /// pass, so a refused application (another user's process, or a process opening) is retried and
-    /// logged, not silently dropped; a rule that applied is not put on again until its program's rule
-    /// changes. Priority first: efficiency mode sets the idle class itself, so it goes last and wins.
-    /// Opening a process per unapplied match is the collector's existing cost class.
+    /// Apply the remembered per-app rules. A process whose rule is not on it yet is planned again, at a
+    /// pace that slows after the first few refusals (see `RuleBook`), so a starting process gets its rule
+    /// promptly and a permanent refusal costs little; a refusal is logged once per process. A rule that
+    /// applied is not put on again until its program's rule changes. Priority first: efficiency mode sets
+    /// the idle class itself, so it goes last and wins. Opening a process per unapplied match is the
+    /// collector's existing cost class.
     fn apply_rules(&mut self, procs: &[ProcInfo]) {
         if let Some(rules) = crate::rules::take(&self.rules_rx) {
             self.rules.set_rules(rules);
         }
-        if self.rules.rules().is_empty() {
+        if self.rules.is_empty() {
             return;
         }
         let rows: Vec<(ProcKey, &str)> = procs.iter().map(|p| (p.key(), p.name.as_str())).collect();
@@ -118,9 +119,16 @@ impl Collector {
                     None => format!("efficiency: {e}"),
                 });
             }
+            // logged once per process per rule: a refusal that never ends (an elevated or
+            // protected process of the same name) must not write a line a second for as long
+            // as it lives; the book slows its retry to once in thirty passes after a few
             match failed {
                 None => self.rules.done(key, rule),
-                Some(why) => log::warn!("the rule for {} could not be applied to pid {}: {why}", rule.name, key.pid),
+                Some(why) => {
+                    if self.rules.refused(key, &rule) {
+                        log::warn!("the rule for {} could not be applied to pid {}: {why}", rule.name, key.pid);
+                    }
+                }
             }
         }
     }

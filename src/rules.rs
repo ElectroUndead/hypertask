@@ -173,6 +173,12 @@ pub fn loaded() -> Vec<Rule> {
     }
 }
 
+/// The newest list saved this session, if any (see `SAVED`); a collector rebuilt after a panicked pass
+/// seeds from this rather than from `loaded()` alone.
+pub fn saved() -> Option<Vec<Rule>> {
+    SAVED.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// Why the rules file could not be taken as rules at start, if it could not.
 pub fn broken() -> Option<&'static str> {
     match LOADED.get() {
@@ -202,6 +208,11 @@ fn read(path: &Path) -> LoadState {
 /// list is state, not a queue — the collector applies only the newest, and a still-waiting older one is
 /// simply replaced, never applied last. Registered by `collector::spawn`, which owns the taking.
 static PENDING: Mutex<Option<RulesRx>> = Mutex::new(None);
+
+/// The newest list saved this session, for a collector rebuilt after a panicked pass to seed from: the
+/// slot above holds it until the collector takes it, and this holds it after that, so rules edited since
+/// start are not dropped (to the ones at start) until the next edit.
+static SAVED: Mutex<Option<Vec<Rule>>> = Mutex::new(None);
 
 pub type RulesRx = std::sync::Arc<Mutex<Option<Vec<Rule>>>>;
 
@@ -238,6 +249,8 @@ pub fn save(rules: Vec<Rule>) -> Result<oneshot::Receiver<Result<(), String>>, S
         let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
         let result = write_rules(&rules);
         if result.is_ok() {
+            // kept for a collector rebuilt after a panicked pass, whose slot was emptied by taking
+            *SAVED.lock().unwrap_or_else(|e| e.into_inner()) = Some(rules.clone());
             publish(&rules);
         }
         let _ = tx.send(result);
@@ -279,15 +292,34 @@ fn write(path: &Path, rules: &[Rule]) -> std::io::Result<()> {
 /// rule re-enters its processes, an unchanged one leaves their marks alone, so what the user set by hand
 /// since is not put back) and forgets marks whose rule changed or went away. Exited processes leave both
 /// maps, so neither grows without bound over a long session.
+///
+/// A refused application is retried less and less often: the first few failures go on successive passes (a
+/// process still starting gets its rule promptly), then one pass in thirty, so a permanent refusal (an
+/// elevated or protected process of the same name) costs one `OpenProcess` a half minute instead of one a
+/// second, and it is logged once, by `log_refusal`. `attempts` counts a process's consecutive refusals;
+/// `refused` is the set already logged, pruned with the others.
 #[derive(Default)]
 pub struct RuleBook {
     /// The live rules, by lowercase program file name.
     rules: HashMap<String, Rule>,
-    /// Processes still owed their rule (and refusals, retried next pass).
+    /// Processes still owed their rule (and refusals, retried at the pace `attempts` sets).
     due: HashSet<ProcKey>,
     /// The exact rule each finished process now carries.
     marked: HashMap<ProcKey, Rule>,
+    /// Each process's consecutive refusals of one rule, since it was last planned (or done):
+    /// the rule the count belongs to, and how many times it was refused under it.
+    attempts: HashMap<ProcKey, (Rule, u32)>,
+    /// Processes whose refusal of one rule has been logged, and which rule: a second refusal of
+    /// the same rule is not logged again; a changed rule is, once.
+    refused: HashMap<ProcKey, Rule>,
+    /// Passes since the book was made; the pace is counted in passes, one `plan` per pass.
+    passes: u64,
 }
+
+/// Retries after this many consecutive failures slow to one in `SLOW_EVERY` passes.
+const FAST_FAILURES: u32 = 3;
+/// After `FAST_FAILURES`, a refused process is retried once every this many passes.
+const SLOW_EVERY: u64 = 30;
 
 impl RuleBook {
     pub fn new(rules: Vec<Rule>) -> Self {
@@ -295,28 +327,42 @@ impl RuleBook {
             rules: rules.into_iter().map(|r| (r.name.to_lowercase(), r)).collect(),
             due: HashSet::new(),
             marked: HashMap::new(),
+            attempts: HashMap::new(),
+            refused: HashMap::new(),
+            passes: 0,
         }
     }
 
-    pub fn rules(&self) -> Vec<Rule> {
-        let mut rules: Vec<Rule> = self.rules.values().cloned().collect();
-        rules.sort_by(|a, b| a.name.cmp(&b.name));
-        rules
+    /// Whether no rules are live: the collector asks once a pass without cloning the list to find out.
+    pub fn is_empty(&self) -> bool {
+        self.rules.is_empty()
     }
 
     pub fn set_rules(&mut self, rules: Vec<Rule>) {
         let fresh: HashMap<String, Rule> = rules.into_iter().map(|r| (r.name.to_lowercase(), r)).collect();
         // a mark survives only while its program's rule is still exactly that rule
-        self.marked.retain(|_, carried| fresh.values().any(|r| r == carried));
+        self.marked.retain(|_, carried| {
+            fresh.get(&carried.name.to_lowercase()).is_some_and(|live| live == carried)
+        });
         self.rules = fresh;
-        // everything still owed is re-judged against the new list on the next plan
+        // everything still owed is re-judged against the new list on the next plan. A refusal's
+        // pace and single log belong to the rule refused under: an unchanged rule keeps both (so
+        // re-saving the same list neither re-logs nor speeds the retry up), a changed one starts
+        // afresh on both counts.
         self.due.clear();
+        let live_rules = self.rules.clone();
+        self.attempts
+            .retain(|_, (rule, _)| live_rules.get(&rule.name.to_lowercase()) == Some(rule));
+        self.refused
+            .retain(|_, rule| live_rules.get(&rule.name.to_lowercase()) == Some(rule));
     }
 
     /// `(process, rule)` pairs to apply now, for the given `(key, program file name)` rows: every process
-    /// whose live rule is not yet marked on it. A refused application stays unmarked, so it is planned
-    /// again next pass; the caller marks each success with `done`.
+    /// whose live rule is not yet marked on it and whose retry pace is due. A refused application stays
+    /// unmarked, so it is planned again at the pace `attempts` sets; the caller marks each success with
+    /// `done` and each refusal with `log_refusal`.
     pub fn plan(&mut self, procs: &[(ProcKey, &str)]) -> Vec<(ProcKey, Rule)> {
+        self.passes += 1;
         let mut out = Vec::new();
         let mut live = HashSet::with_capacity(procs.len());
         for (key, name) in procs {
@@ -327,12 +373,24 @@ impl RuleBook {
             if self.marked.get(key) == Some(rule) {
                 continue;
             }
+            // a process refused often enough under this rule is retried once in SLOW_EVERY passes
+            let attempts = self
+                .attempts
+                .get(key)
+                .filter(|(refused_rule, _)| refused_rule == rule)
+                .map(|(_, n)| *n)
+                .unwrap_or(0);
+            if attempts >= FAST_FAILURES && !self.passes.is_multiple_of(SLOW_EVERY) {
+                continue;
+            }
             self.due.insert(*key);
             out.push((*key, rule.clone()));
         }
-        // processes that exited leave both maps
+        // processes that exited leave the maps, so none of them grows without bound over a long session
         self.due.retain(|key| live.contains(key));
         self.marked.retain(|key, _| live.contains(key));
+        self.attempts.retain(|key, _| live.contains(key));
+        self.refused.retain(|key, _| live.contains(key));
         out
     }
 
@@ -343,6 +401,21 @@ impl RuleBook {
         if self.rules.values().any(|r| r == &rule) {
             self.marked.insert(key, rule);
         }
+        self.attempts.remove(&key);
+        self.refused.remove(&key);
+    }
+
+    /// A refusal of `rule` for this process: counted for the retry pace, and `true` the first time
+    /// under this rule, so the caller logs it once per process per rule instead of every pass.
+    pub fn refused(&mut self, key: ProcKey, rule: &Rule) -> bool {
+        let slot = self.attempts.entry(key).or_insert_with(|| (rule.clone(), 0));
+        if slot.0 == *rule {
+            slot.1 += 1;
+        } else {
+            *slot = (rule.clone(), 1);
+        }
+        let already = self.refused.insert(key, rule.clone()).is_some_and(|kept| kept == *rule);
+        !already
     }
 }
 
@@ -454,6 +527,51 @@ mod tests {
         assert!(engine.plan(&procs).is_empty());
         engine.set_rules(vec![chrome(PriorityRule::High)]);
         assert_eq!(engine.plan(&procs).len(), 1);
+    }
+
+    #[test]
+    fn a_refusal_is_logged_once_and_retried_less_and_less_often() {
+        let chrome = |priority| Rule { name: "chrome.exe".into(), efficiency: false, priority: Some(priority) };
+        let high = chrome(PriorityRule::High);
+        let idle = chrome(PriorityRule::Idle);
+        let mut book = RuleBook::new(vec![high.clone()]);
+        let procs = [(key(10), "chrome.exe")];
+        assert!(!book.is_empty());
+        // the first refusals come on successive passes and only the first is logged
+        assert_eq!(book.plan(&procs).len(), 1);
+        assert!(book.refused(key(10), &high), "the first refusal is the one to log");
+        assert_eq!(book.plan(&procs).len(), 1);
+        assert!(!book.refused(key(10), &high), "a second refusal is not logged again");
+        assert_eq!(book.plan(&procs).len(), 1);
+        assert!(!book.refused(key(10), &high));
+        // past the fast failures the retry slows to one pass in thirty: most passes plan nothing
+        let mut planned = 0;
+        for _ in 0..60 {
+            planned += book.plan(&procs).len();
+            book.refused(key(10), &high);
+        }
+        assert_eq!(planned, 2, "two of sixty passes retry: the slow pace, not every pass");
+        // a changed rule resets the pace and allows one fresh log
+        book.set_rules(vec![idle.clone()]);
+        assert_eq!(book.plan(&procs).len(), 1, "a changed rule is planned at once");
+        assert!(book.refused(key(10), &idle), "and its refusal is logged once afresh");
+        // re-saving the unchanged rule keeps its single log (and its pace: the refusal logged
+        // under idle counts with the two after it, so the pace slows on the same schedule)
+        book.set_rules(vec![idle.clone()]);
+        assert_eq!(book.plan(&procs).len(), 1, "the next refusal comes at once");
+        assert!(!book.refused(key(10), &idle), "and is not logged again");
+        assert_eq!(book.plan(&procs).len(), 1);
+        assert!(!book.refused(key(10), &idle));
+        let mut planned = 0;
+        for _ in 0..60 {
+            planned += book.plan(&procs).len();
+            book.refused(key(10), &idle);
+        }
+        assert_eq!(planned, 2, "the unchanged rule's pace survived the re-save");
+        // done clears both the count and the log
+        book.done(key(10), idle.clone());
+        assert!(book.plan(&procs).is_empty(), "marked done, so nothing is owed");
+        assert!(RuleBook::new(vec![]).is_empty());
     }
 
     #[test]
