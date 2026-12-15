@@ -922,5 +922,47 @@
   "key": "−{m} min",
   "tr": "−{m} min",
   "en": "−{m} min"
+ },
+ {
+  "id": "986145af",
+  "key": "Health",
+  "tr": "Health",
+  "en": "Health"
+ },
+ {
+  "id": "b720efe2",
+  "key": "Healthy",
+  "tr": "Healthy",
+  "en": "Healthy"
+ },
+ {
+  "id": "6cb4bdd3",
+  "key": "Failing",
+  "tr": "Failing",
+  "en": "Failing"
+ },
+ {
+  "id": "efd604d5",
+  "key": "Temperature",
+  "tr": "Temperature",
+  "en": "Temperature"
+ },
+ {
+  "id": "4b6a8fe6",
+  "key": "Percentage used",
+  "tr": "Percentage used",
+  "en": "Percentage used"
+ },
+ {
+  "id": "3d1fe9fb",
+  "key": "Available spare",
+  "tr": "Available spare",
+  "en": "Available spare"
+ },
+ {
+  "id": "218cad42",
+  "key": "Reallocated sectors",
+  "tr": "Reallocated sectors",
+  "en": "Reallocated sectors"
  }
 ]

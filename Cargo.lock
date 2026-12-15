@@ -6292,7 +6292,7 @@ checksum = "c1bbb9f3c5c463a01705937a24fdabc5047929ac764b2d5b9cf681c1f5041ed5"
 
 [[package]]
 name = "hypertask"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "embed-resource",

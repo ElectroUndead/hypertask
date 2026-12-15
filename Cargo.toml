@@ -1,6 +1,6 @@
 [package]
 name = "hypertask"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -28,8 +28,11 @@ embed-resource = "3"
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
     "Wdk_System_SystemInformation",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Properties",
     "Win32_Foundation",
     "Win32_Globalization",
+    "Win32_System_Ioctl",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",

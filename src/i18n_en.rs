@@ -156,4 +156,11 @@ pub const EN: &[(&str, &str)] = &[
     ("(not ended)", "(not ended)"),
     ("Checking who is using it failed: {error}", "Checking who is using it failed: {error}"),
     ("−{m} min", "−{m} min"),
+    ("Health", "Health"),
+    ("Healthy", "Healthy"),
+    ("Failing", "Failing"),
+    ("Temperature", "Temperature"),
+    ("Percentage used", "Percentage used"),
+    ("Available spare", "Available spare"),
+    ("Reallocated sectors", "Reallocated sectors"),
 ];

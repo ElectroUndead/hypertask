@@ -66,9 +66,9 @@ CPU and 120 MB.
   marked with a green leaf. Windows 10 can set it but not report it, so there the leaf follows the idle priority
   class.
 - Leak hints: a warning sign marks a process whose handle count is far beyond normal or keeps rising over the last
-  ten minutes, a parent with an unusual number of live children apart from Windows' own hosts, or one of several
-  idle leftovers of a program whose parent is gone. It is a hint, not a diagnosis: the sign's tooltip says what was
-  seen, and ending the process (or not) stays the user's call.
+  ten minutes, a parent with an unusual number of live children (copies of its own program, such as a browser's tabs,
+  and Windows' own hosts are not counted), or one of several idle leftovers of a program whose parent is gone. It is
+  a hint, not a diagnosis: the sign's tooltip says what was seen, and ending the process (or not) stays the user's call.
 - Remembered rules, per app: "Always use efficiency mode for this app" and a priority class (Idle … High; clicking
   the set one clears it) in the context menu. Rules live in `%APPDATA%\hypertask\rules.toml` (or
   `$HYPERTASK_CONFIG_DIR\rules.toml`), keyed by program file name, and the collector applies them to each new
@@ -102,7 +102,10 @@ The tab shows every device at once, each with its last 60 seconds as a chart tha
 point, as Task Manager's charts do. The hour is kept in memory, so a panel opened full width charts the whole hour.
 Click a panel, or its card in the sidebar, to open it full width with its details; click again or press <kbd>Esc</kbd>
 to close it. Each physical disk has its own card and panel: "Disk 1 (C:)" with its model, active time, read and write
-speed, response time, capacity, type and whether Windows is on it.
+speed, response time, capacity, type and whether Windows is on it — plus, when the drive reports it, its health:
+Healthy/Failing, temperature, percentage of rated endurance used and available spare (NVMe), or reallocated sectors
+(SMART). NVMe health is read only behind Microsoft's `stornvme` miniport; SMART for SATA drives needs administrator
+rights and shows when HyperTask runs elevated.
 
 The numbers are the performance counters Windows' own Task Manager reads, all available without administrator rights
 (`src/win/pdh.rs`). Committed and cached memory come from `GetPerformanceInfo`. Disk and network charts scale to the
