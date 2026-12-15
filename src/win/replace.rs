@@ -32,8 +32,8 @@ use windows::Win32::Foundation::WIN32_ERROR;
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::Registry::{
     HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_64KEY, REG_CREATE_KEY_DISPOSITION, REG_EXPAND_SZ,
-    REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW,
-    RegQueryValueExW, RegSetValueExW,
+    REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW, RegDeleteKeyExW, RegDeleteValueW,
+    RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW, RegSetValueExW,
 };
 use windows::core::HSTRING;
 
@@ -258,11 +258,24 @@ fn set_debugger(data: &str) -> Result<(), WIN32_ERROR> {
 }
 
 fn delete_debugger() -> Result<(), WIN32_ERROR> {
-    let key = open_key(KEY_SET_VALUE)?;
+    // KEY_QUERY_VALUE is what `key_is_empty`'s RegQueryInfoKeyW needs below.
+    let key = open_key(KEY_SET_VALUE | windows::Win32::System::Registry::KEY_QUERY_VALUE)?;
     let name = HSTRING::from(DEBUGGER);
     let r = unsafe { RegDeleteValueW(key, &name) };
+    // When that value was the only thing in the key, remove the key too: a machine that never had the
+    // replacement has no `taskmgr.exe` key under Image File Execution Options, so restoring puts the
+    // registry back exactly as it was instead of leaving an empty key behind. An empty key is harmless to
+    // Windows, but it would still be there after a restore. Only an empty key is touched, so nothing that
+    // belongs to another program can be lost.
+    let empty = r.0 == 0 && key_is_empty(key);
     unsafe {
         let _ = RegCloseKey(key);
+    }
+    if empty {
+        let subkey = HSTRING::from(IFEO_TASKMGR);
+        // Best effort: a key someone else filled again, or a refused delete, leaves the key as it is and
+        // the value is already gone, which is what restore promised.
+        let _ = unsafe { RegDeleteKeyExW(HKEY_LOCAL_MACHINE, &subkey, KEY_WOW64_64KEY.0, None) };
     }
     // Deleting a value that has just been removed by someone else is success.
     if r.0 == 0 || r.0 == 2 {
@@ -270,6 +283,30 @@ fn delete_debugger() -> Result<(), WIN32_ERROR> {
     } else {
         Err(r)
     }
+}
+
+/// Whether `key` holds no values and no subkeys: the only state in which deleting the whole key touches
+/// nothing but the value that was just removed.
+fn key_is_empty(key: HKEY) -> bool {
+    let mut subkeys = 0u32;
+    let mut values = 0u32;
+    let r = unsafe {
+        RegQueryInfoKeyW(
+            key,
+            None,
+            None,
+            None,
+            Some(&mut subkeys),
+            None,
+            None,
+            Some(&mut values),
+            None,
+            None,
+            None,
+            None,
+        )
+    };
+    r.0 == 0 && subkeys == 0 && values == 0
 }
 
 /// A `REG_SZ` or `REG_EXPAND_SZ` value's text, read with the two-call size pattern; `None` on any failure or
@@ -387,5 +424,67 @@ mod tests {
         assert!(!is_ours(&live_other, exe));
         assert!(!is_ours("", exe));
         assert!(!is_ours(r#""""#, exe));
+    }
+
+    /// The same steps `delete_debugger` takes (delete the value, then drop the key when nothing is left),
+    /// on a throwaway key under HKCU so no administrator rights are needed: the key is gone afterwards, as
+    /// restoring on a machine that had no `taskmgr.exe` key leaves the registry.
+    #[test]
+    fn a_key_left_with_nothing_in_it_is_deleted() {
+        use windows::Win32::System::Registry::{HKEY_CURRENT_USER, KEY_QUERY_VALUE, RegSetValueExW};
+        let path = r"Software\hypertask-test-restore-key";
+        let subkey = HSTRING::from(path);
+        let open = |access| {
+            let mut key = HKEY::default();
+            let r = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &subkey, None, access, &mut key) };
+            (r, key)
+        };
+        let create = || {
+            let mut key = HKEY::default();
+            let mut disposition = REG_CREATE_KEY_DISPOSITION(0);
+            let r = unsafe {
+                RegCreateKeyExW(
+                    HKEY_CURRENT_USER,
+                    &subkey,
+                    None,
+                    windows::core::PCWSTR::null(),
+                    REG_OPTION_NON_VOLATILE,
+                    KEY_SET_VALUE | KEY_QUERY_VALUE,
+                    None,
+                    &mut key,
+                    Some(&mut disposition),
+                )
+            };
+            assert_eq!(r.0, 0, "creating the throwaway key failed");
+            key
+        };
+        let delete_key = || unsafe { RegDeleteKeyExW(HKEY_CURRENT_USER, &subkey, 0, None) };
+
+        // A leftover from an interrupted earlier run must not make this one pass by accident.
+        let _ = delete_key();
+        let key = create();
+        let name = HSTRING::from(DEBUGGER);
+        let data: Vec<u16> = r"hypertask.exe".encode_utf16().chain(Some(0)).collect();
+        let r = unsafe {
+            RegSetValueExW(
+                key,
+                &name,
+                None,
+                REG_SZ,
+                Some(std::slice::from_raw_parts(data.as_ptr().cast(), data.len() * 2)),
+            )
+        };
+        assert_eq!(r.0, 0);
+        assert!(!key_is_empty(key), "a key holding the Debugger value must not be deleted");
+        let r = unsafe { RegDeleteValueW(key, &name) };
+        assert_eq!(r.0, 0);
+        assert!(key_is_empty(key));
+        unsafe {
+            let _ = RegCloseKey(key);
+        }
+        let r = delete_key();
+        assert_eq!(r.0, 0, "an empty key is deleted, as restore puts the registry back");
+        let (r, _) = open(KEY_QUERY_VALUE);
+        assert_ne!(r.0, 0, "the key is gone, not left behind empty");
     }
 }
