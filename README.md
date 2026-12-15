@@ -69,6 +69,12 @@ CPU and 120 MB.
   ten minutes, a parent with an unusual number of live children (copies of its own program, such as a browser's tabs,
   and Windows' own hosts are not counted), or one of several idle leftovers of a program whose parent is gone. It is
   a hint, not a diagnosis: the sign's tooltip says what was seen, and ending the process (or not) stays the user's call.
+- Remembered rules, per app: "Always use efficiency mode for this app" and a priority class (Idle … High; clicking
+  the set one clears it) in the context menu. Rules live in `%APPDATA%\hypertask\rules.toml` (or
+  `$HYPERTASK_CONFIG_DIR\rules.toml`), keyed by program file name, and the collector applies them to each new
+  process of that app — and within a second to running ones when a rule changes. Rule efficiency wins over a rule
+  priority, since efficiency mode sets the idle class itself. Removing a rule does not undo what it already set on
+  a running process.
 - Open file location, Search online (Bing, as Task Manager does) and the program file's Properties, from the context
   menu.
 - "Who is using this file?" (context menu, for a program file) and dropping a file or folder onto the Processes

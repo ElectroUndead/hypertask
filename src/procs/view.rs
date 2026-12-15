@@ -27,7 +27,7 @@ use crate::snapshot::{ProcKey, Snapshot};
 use crate::text;
 use crate::win::process::{KillReport, set_efficiency_all, terminate_all};
 
-crate::actions!(hypertask, [EndTask, EndTree, OpenLocation, Efficiency, SearchOnline, Properties, FileLockers]);
+crate::actions!(hypertask, [EndTask, EndTree, OpenLocation, Efficiency, RuleEfficiency, SearchOnline, Properties, FileLockers]);
 
 const CONTEXT: &str = "Processes";
 
@@ -41,6 +41,10 @@ pub struct ProcessesView {
     focus: FocusHandle,
     elevated: bool,
     look: Option<Look>,
+    /// The remembered per-app rules, for the context menu's checkmarks; the collector applies them.
+    rules: Vec<crate::rules::Rule>,
+    /// Set when the rules file could not be read as rules at start; no rule is then saved over it.
+    rules_broken: Option<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -109,6 +113,8 @@ impl ProcessesView {
             focus: cx.focus_handle(),
             elevated,
             look: None,
+            rules: crate::rules::loaded(),
+            rules_broken: crate::rules::broken().map(str::to_owned),
             _subs: subs,
         }
     }
@@ -127,9 +133,11 @@ impl ProcessesView {
     /// A new snapshot. `hold` is true while Ctrl is held in the active window: the rows then keep their order
     /// (issue 17). Only the snapshot is held to it; a search, a sort or a click still rebuilds the list in full.
     pub fn apply(&mut self, snap: Arc<Snapshot>, hold: bool, cx: &mut Context<Self>) {
+        let rules = self.rules.clone();
         self.table.update(cx, |t, cx| {
             let d = t.delegate_mut();
             d.snap = Some(snap);
+            d.rules = rules;
             if hold && !d.rows.is_empty() {
                 d.rebuild_held();
             } else {
@@ -139,6 +147,15 @@ impl ProcessesView {
             cx.notify();
         });
         cx.notify();
+    }
+
+    /// The table's copy of the rules (its menu's checkmarks), after the view's own list changed.
+    fn sync_rules(&mut self, cx: &mut Context<Self>) {
+        let rules = self.rules.clone();
+        self.table.update(cx, |t, cx| {
+            t.delegate_mut().rules = rules;
+            cx.notify();
+        });
     }
 
     fn update_table(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut ProcTable)) {
@@ -243,6 +260,61 @@ impl ProcessesView {
             let _ = cx.update(|window, cx| window.push_notification(Notification::error(msg), cx));
         })
         .detach();
+    }
+
+    /// The selected row's program file name, which is what a rule is keyed by; `None` where the file is hidden.
+    fn selected_exe_name(&self, cx: &mut Context<Self>) -> Option<String> {
+        let row = self.table.read(cx).delegate().selected_row()?;
+        row.exe.as_ref()?.file_name().map(|f| f.to_string_lossy().into_owned())
+    }
+
+    /// Remember (or forget) efficiency mode for the selected app: every future process of it starts efficient.
+    fn rule_efficiency(&mut self, _: &RuleEfficiency, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.selected_exe_name(cx) else { return };
+        let on = !crate::rules::rule_for(&self.rules, &name).is_some_and(|r| r.efficiency);
+        crate::rules::set_efficiency(&mut self.rules, &name, on);
+        self.store_rules(window, cx);
+    }
+
+    /// Remember a priority for the selected app (clicking the set one again clears it).
+    fn set_rule_priority(&mut self, action: &crate::rules::SetRulePriority, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.selected_exe_name(cx) else { return };
+        let current = crate::rules::rule_for(&self.rules, &name).and_then(|r| r.priority);
+        let next = if current == Some(action.0) { None } else { Some(action.0) };
+        crate::rules::set_priority(&mut self.rules, &name, next);
+        self.store_rules(window, cx);
+    }
+
+    /// Persist the view's rules: one write at a time, in click order, to a temporary file renamed over
+    /// the old one, and told to the collector once it lands. A file that did not parse at start is never
+    /// overwritten; the user is told why instead.
+    fn store_rules(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(why) = &self.rules_broken {
+            window.push_notification(Notification::error(text::rules_failed(why)), cx);
+            return;
+        }
+        self.sync_rules(cx);
+        match crate::rules::save(self.rules.clone()) {
+            Ok(saved) => {
+                cx.spawn_in(window, async move |_, cx| {
+                    match saved.await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(why)) => {
+                            let _ = cx.update(|window, cx| {
+                                window.push_notification(Notification::error(text::rules_failed(&why)), cx)
+                            });
+                        }
+                        Err(_) => {
+                            let _ = cx.update(|window, cx| {
+                                window.push_notification(Notification::error(text::rules_failed("the save was interrupted")), cx)
+                            });
+                        }
+                    }
+                })
+                .detach();
+            }
+            Err(why) => window.push_notification(Notification::error(text::rules_failed(&why)), cx),
+        }
     }
 
     /// The program's name searched for on the web, as Task Manager's "Search online".
@@ -522,6 +594,8 @@ impl Render for ProcessesView {
             .on_action(cx.listener(Self::end_tree))
             .on_action(cx.listener(Self::open_location))
             .on_action(cx.listener(Self::efficiency))
+            .on_action(cx.listener(Self::rule_efficiency))
+            .on_action(cx.listener(Self::set_rule_priority))
             .on_action(cx.listener(Self::search_online))
             .on_action(cx.listener(Self::properties))
             .on_action(cx.listener(Self::who_uses_file))
