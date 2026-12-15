@@ -82,11 +82,38 @@ pub fn open_services_console() {
 /// helper (`--open-task-manager`), which makes the same debugged start from an elevated token behind the
 /// usual UAC prompt. A standard (non-administrator) account never sees it: `taskmgr.exe` runs unelevated
 /// for it, so the direct start above succeeds.
-pub fn open_windows_task_manager() -> Result<(), String> {
+pub fn open_windows_task_manager() -> Result<(), OpenError> {
     match start_task_manager() {
         Ok(()) => Ok(()),
         Err(Launch::ElevationRequired) => open_windows_task_manager_elevated(),
-        Err(Launch::Failed(e)) => Err(e),
+        Err(Launch::Failed(e)) => Err(OpenError::Failed(e)),
+    }
+}
+
+/// Why the real Task Manager did not open: the UAC prompt was declined (nothing was being changed or
+/// tried and left unfinished, so it gets its own wording), or the start failed some other way.
+pub enum OpenError {
+    Declined,
+    Failed(String),
+}
+
+impl std::fmt::Display for OpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OpenError::Declined => f.write_str("the elevation prompt was declined"),
+            OpenError::Failed(why) => f.write_str(why),
+        }
+    }
+}
+
+/// Maps the elevated helper's outcome to `OpenError`: a declined prompt is `Declined` (its own "was not
+/// opened" line), a helper that ran and failed is the failed start. Split out so the mapping is testable
+/// without a UAC prompt.
+fn open_error(outcome: crate::elevate::Outcome) -> Result<(), OpenError> {
+    match outcome {
+        crate::elevate::Outcome::Done => Ok(()),
+        crate::elevate::Outcome::Declined => Err(OpenError::Declined),
+        crate::elevate::Outcome::Refused => Err(OpenError::Failed(crate::text::taskmgr_open_failed().to_string())),
     }
 }
 
@@ -142,14 +169,11 @@ fn start_task_manager() -> Result<(), Launch> {
 
 /// The elevation fallback: the elevated helper (`--open-task-manager`) makes the debugged start from an
 /// administrator token, behind the UAC prompt the user already knows from the replacement toggle. A
-/// declined prompt reads as the cancelled toast the toggle uses; a helper that ran but could not start
-/// Task Manager says so.
-fn open_windows_task_manager_elevated() -> Result<(), String> {
-    match crate::elevate::run_open_task_manager(Some(&crate::i18n::active_tag()), None) {
-        crate::elevate::Outcome::Done => Ok(()),
-        crate::elevate::Outcome::Declined => Err(crate::text::replacement_cancelled().to_string()),
-        crate::elevate::Outcome::Refused => Err(crate::text::taskmgr_open_failed().to_string()),
-    }
+/// declined prompt is not a failed change: nothing was altered and Task Manager was simply not opened,
+/// so it is reported as `Declined` for its own line rather than the toggle's cancellation wording; a
+/// helper that ran but could not start Task Manager says so.
+fn open_windows_task_manager_elevated() -> Result<(), OpenError> {
+    open_error(crate::elevate::run_open_task_manager(Some(&crate::i18n::active_tag()), None))
 }
 
 fn system_taskmgr_path() -> PathBuf {
@@ -236,6 +260,19 @@ mod tests {
         let args = ["--lang".to_string(), "ru-RU".to_string()];
         assert_eq!(command_line(&args), "\"--lang\" \"ru-RU\"");
         assert_eq!(command_line(&[]), "");
+    }
+
+    /// A declined prompt for "Open Windows Task Manager" is `Declined`, not the toggle's failure, and a
+    /// helper that ran but failed says the start failed.
+    #[test]
+    fn a_declined_open_is_not_a_failed_change() {
+        use crate::elevate::Outcome;
+        assert!(matches!(open_error(Outcome::Done), Ok(())));
+        assert!(matches!(open_error(Outcome::Declined), Err(OpenError::Declined)));
+        match open_error(Outcome::Refused) {
+            Err(OpenError::Failed(why)) => assert_eq!(why, crate::text::taskmgr_open_failed()),
+            _ => panic!("a refused helper must report the failed start"),
+        }
     }
 
     /// The direct debugged start, exercised for real: whichever way it ends, it must not error the way an

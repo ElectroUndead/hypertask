@@ -439,6 +439,11 @@ pub fn open_taskmgr_failed(why: &str) -> String {
 pub fn taskmgr_open_failed() -> &'static str {
     t!("Windows Task Manager could not be started")
 }
+/// The user declined the UAC prompt for "Open Windows Task Manager": nothing was being changed, so the
+/// cancellation wording of the replacement toggle would read wrong.
+pub fn taskmgr_not_opened() -> &'static str {
+    t!("Windows Task Manager was not opened")
+}
 
 // Ending processes
 pub fn end() -> &'static str {

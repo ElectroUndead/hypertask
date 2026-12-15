@@ -474,8 +474,15 @@ impl TaskManager {
             crate::blocking::run("hypertask-win-taskmgr", crate::win::shell::open_windows_task_manager);
         cx.spawn_in(window, async move |_, cx| {
             let Some(Err(why)) = job.await else { return };
-            let _ = cx.update(|window, cx| {
-                window.push_notification(Notification::error(text::open_taskmgr_failed(&why)), cx);
+            let _ = cx.update(|window, cx| match why {
+                // Declining the UAC prompt changed nothing: say it was not opened, not that a change
+                // was cancelled.
+                crate::win::shell::OpenError::Declined => {
+                    window.push_notification(Notification::warning(text::taskmgr_not_opened()), cx);
+                }
+                crate::win::shell::OpenError::Failed(why) => {
+                    window.push_notification(Notification::error(text::open_taskmgr_failed(&why)), cx);
+                }
             });
         })
         .detach();

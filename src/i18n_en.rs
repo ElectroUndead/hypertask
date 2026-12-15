@@ -167,4 +167,5 @@ pub const EN: &[(&str, &str)] = &[
     ("Open Windows Task Manager", "Open Windows Task Manager"),
     ("Could not open Windows Task Manager: {why}.", "Could not open Windows Task Manager: {why}."),
     ("Windows Task Manager could not be started", "Windows Task Manager could not be started"),
+    ("Windows Task Manager was not opened", "Windows Task Manager was not opened"),
 ];

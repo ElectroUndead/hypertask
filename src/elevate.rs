@@ -55,7 +55,7 @@ pub fn run(job: Job) -> u32 {
     let result = match job {
         Job::Toggle(Toggle::Replace) => crate::win::replace::replace(),
         Job::Toggle(Toggle::Restore) => crate::win::replace::restore(),
-        Job::OpenTaskManager => crate::win::shell::open_windows_task_manager(),
+        Job::OpenTaskManager => crate::win::shell::open_windows_task_manager().map_err(|e| e.to_string()),
     };
     match result {
         Ok(()) => EXIT_OK,

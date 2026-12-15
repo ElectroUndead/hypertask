@@ -988,5 +988,11 @@
   "key": "Windows Task Manager could not be started",
   "tr": "Windows Task Manager could not be started",
   "en": "Windows Task Manager could not be started"
+ },
+ {
+  "id": "58b1a409",
+  "key": "Windows Task Manager was not opened",
+  "tr": "Windows Task Manager was not opened",
+  "en": "Windows Task Manager was not opened"
  }
 ]
