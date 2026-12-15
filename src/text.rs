@@ -153,6 +153,27 @@ pub fn disk_label(n: u32, letters: &[char]) -> String {
 pub fn adapter() -> &'static str {
     t!("Adapter")
 }
+pub fn disk_health() -> &'static str {
+    t!("Health")
+}
+pub fn disk_healthy() -> &'static str {
+    t!("Healthy")
+}
+pub fn disk_failing() -> &'static str {
+    t!("Failing")
+}
+pub fn temperature() -> &'static str {
+    t!("Temperature")
+}
+pub fn disk_wear_used() -> &'static str {
+    t!("Percentage used")
+}
+pub fn disk_spare() -> &'static str {
+    t!("Available spare")
+}
+pub fn disk_reallocated() -> &'static str {
+    t!("Reallocated sectors")
+}
 pub fn ipv4_address() -> &'static str {
     t!("IPv4 address")
 }
@@ -183,7 +204,12 @@ pub fn detail(label: &str, value: &str) -> String {
 
 /// A chart point's age in the tooltip: "−12 s".
 pub fn seconds_ago(n: usize) -> String {
-    fill(t!("−{n} s"), &[("n", &n.to_string())])
+    if n >= 90 {
+        let m = n / 60;
+        fill(t!("−{m} min"), &[("m", &m.to_string())])
+    } else {
+        fill(t!("−{n} s"), &[("n", &n.to_string())])
+    }
 }
 
 // Elevation
@@ -242,6 +268,16 @@ pub fn col_io() -> &'static str {
 /// The I/O column's header tooltip: the counters Windows keeps per process are not disk-only.
 pub fn col_io_tooltip() -> &'static str {
     t!("Reads and writes per second through files, devices and pipes: not only the disk")
+}
+/// Why a process row carries the warning sign: what the collector suspects it is leaking.
+pub fn leak_tooltip(kind: crate::snapshot::LeakKind) -> &'static str {
+    use crate::snapshot::LeakKind;
+    match kind {
+        LeakKind::ExtremeHandles => t!("Possible leak: an unusual number of open handles"),
+        LeakKind::Handles => t!("Possible leak: handles keep growing"),
+        LeakKind::Children => t!("Possible leak: many child processes"),
+        LeakKind::Orphans => t!("Possible leak: idle leftovers"),
+    }
 }
 pub fn col_gpu() -> &'static str {
     t!("GPU")
@@ -472,6 +508,40 @@ pub fn path_hidden(name: &str) -> String {
 
 pub fn explorer_failed(err: &str) -> String {
     fill(t!("Could not open Explorer: {err}"), &[("err", err)])
+}
+
+/// The context menu's question and the file-lockers dialog's title.
+pub fn who_is_using() -> &'static str {
+    t!("Who is using this file?")
+}
+
+pub fn no_process_using() -> &'static str {
+    t!("No process is using it (among the processes this user may see)")
+}
+
+/// Unelevated, the Restart Manager cannot see other users' processes or
+/// elevated ones, so an empty answer is not proof that nobody holds the file.
+/// Appended wherever the empty answer is shown.
+pub fn not_seen_hint() -> &'static str {
+    t!("Restart HyperTask as administrator to also see elevated processes and processes of other users")
+}
+
+/// Shown next to a holder the dialog will not end: a critical system process,
+/// the Idle/System pseudo-processes, or HyperTask itself.
+pub fn not_endable_note() -> &'static str {
+    t!("(not ended)")
+}
+
+/// The walk stopped early (its file limit or its time budget), or the Manager
+/// refused some files: say how many were not checked.
+pub fn file_check_truncated(checked: usize, skipped: usize) -> String {
+    let n = checked.to_string();
+    let m = skipped.to_string();
+    fill(t!("Only the first {n} files were checked; {m} more were not checked"), &[("n", &n), ("m", &m)])
+}
+
+pub fn file_check_failed(err: &str) -> String {
+    fill(t!("Checking who is using it failed: {error}"), &[("error", err)])
 }
 
 // Why a process could not be ended

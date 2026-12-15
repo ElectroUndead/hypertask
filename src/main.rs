@@ -11,6 +11,7 @@ mod collector;
 mod elevate;
 mod format;
 mod history;
+mod leaks;
 mod i18n;
 mod i18n_en;
 mod icons;

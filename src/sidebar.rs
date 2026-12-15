@@ -75,7 +75,7 @@ fn card(c: Card, slide: f32, look: &Look, cx: &mut Context<TaskManager>) -> AnyE
                 ),
         )
         .child(div().h(px(26.)).when_some(c.chart, |el, (values, max)| {
-            el.child(sparkline(values, max, c.color, slide))
+            el.child(sparkline(values, max, crate::history::POINTS, 1, c.color, slide))
         }))
         .on_click(cx.listener(move |this, _, window, cx| this.open_device(device, window, cx)))
         .into_any_element()

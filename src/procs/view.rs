@@ -1,9 +1,14 @@
 //! The «Процессы» tab: search, view mode, actions and the table.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
+use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use futures::StreamExt as _;
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::dialog::DialogContent;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
@@ -22,7 +27,7 @@ use crate::snapshot::{ProcKey, Snapshot};
 use crate::text;
 use crate::win::process::{KillReport, set_efficiency_all, terminate_all};
 
-crate::actions!(hypertask, [EndTask, EndTree, OpenLocation, Efficiency, SearchOnline, Properties]);
+crate::actions!(hypertask, [EndTask, EndTree, OpenLocation, Efficiency, SearchOnline, Properties, FileLockers]);
 
 const CONTEXT: &str = "Processes";
 
@@ -267,6 +272,163 @@ impl ProcessesView {
         drop(crate::blocking::run("hypertask-properties", move || crate::win::shell::properties(&exe)));
     }
 
+    /// Who is using the selected row's program file, as the context menu asks.
+    fn who_uses_file(&mut self, _: &FileLockers, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.table.read(cx).delegate().selected_row().cloned() else {
+            return;
+        };
+        let Some(exe) = row.exe else {
+            window.push_notification(Notification::warning(text::path_hidden(&row.name)), cx);
+            return;
+        };
+        self.file_lockers(vec![(*exe).clone()], window, cx);
+    }
+
+    /// Looks up who uses `paths` on a blocking thread (a folder walk can take as long as the disk wants),
+    /// then shows the answer.
+    fn file_lockers(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let job = crate::blocking::run("hypertask-filelock", move || {
+            crate::win::filelock::holders_of(&paths)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(report) = job.await else { return };
+            let _ = this.update_in(cx, |this, window, cx| this.show_lockers(report, window, cx));
+        })
+        .detach();
+    }
+
+    fn show_lockers(
+        &mut self,
+        report: Result<crate::win::filelock::Answer, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let answer = match report {
+            Ok(answer) => answer,
+            Err(e) => {
+                window.push_notification(Notification::error(text::file_check_failed(&e)), cx);
+                return;
+            }
+        };
+        let incomplete = answer.cut_short || answer.skipped > 0;
+        if answer.holders.is_empty() {
+            let mut msg = text::no_process_using().to_string();
+            if incomplete {
+                msg += " ";
+                msg += &text::file_check_truncated(answer.asked, answer.skipped);
+            }
+            if !self.elevated {
+                msg += " ";
+                msg += text::not_seen_hint();
+            }
+            window.push_notification(Notification::info(msg), cx);
+            return;
+        }
+        // End only what the user picked. HyperTask itself never appears (its
+        // own files are not registered by anyone), and critical processes are
+        // shown unselected: terminate() refuses them outright, and leaving
+        // them ticked would invite ending what Windows must keep.
+        let own_pid = std::process::id();
+        let endable: Vec<usize> = answer
+            .holders
+            .iter()
+            .enumerate()
+            .filter(|(_, h)| !h.critical && h.pid != 0 && h.pid != 4 && h.pid != own_pid)
+            .map(|(ix, _)| ix)
+            .collect();
+        let picked = Rc::new(RefCell::new(endable.iter().cloned().collect::<HashSet<usize>>()));
+        let label_of = |h: &crate::win::filelock::Holder| {
+            let name = if h.display.is_empty() {
+                text::pid_label(h.pid)
+            } else {
+                h.display.clone()
+            };
+            match &h.service_short {
+                Some(service) => format!("{name} (PID {}) — {service}", h.pid),
+                None => format!("{name} (PID {})", h.pid),
+            }
+        };
+        let mut lines = String::new();
+        for (ix, holder) in answer.holders.iter().enumerate() {
+            if !lines.is_empty() {
+                lines.push('\n');
+            }
+            lines += &label_of(holder);
+            if !endable.contains(&ix) {
+                lines += " ";
+                lines += text::not_endable_note();
+            }
+        }
+        if incomplete {
+            lines.push('\n');
+            lines += &text::file_check_truncated(answer.asked, answer.skipped);
+        }
+        if !self.elevated {
+            lines.push('\n');
+            lines += text::not_seen_hint();
+        }
+        let holders = answer.holders.clone();
+        let labels: Vec<String> = holders.iter().map(&label_of).collect();
+        let tickable = endable.clone();
+        let title: SharedString = text::who_is_using().into();
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            let picked = picked.clone();
+            let holders = holders.clone();
+            alert
+                .title(title.clone())
+                .description(lines.clone())
+                .content({
+                    let picked = picked.clone();
+                    let labels = labels.clone();
+                    let tickable = tickable.clone();
+                    move |_, _, _| {
+                        DialogContent::new()
+                            .gap_1()
+                            .children(
+                                tickable
+                                    .iter()
+                                    .map(|&ix| {
+                                        let toggle = picked.clone();
+                                        let was = toggle.borrow().contains(&ix);
+                                        Checkbox::new(SharedString::from(format!("holder-{ix}")))
+                                            .label(labels[ix].clone())
+                                            .checked(was)
+                                            .on_click(move |checked, _, _cx| {
+                                                if *checked {
+                                                    toggle.borrow_mut().insert(ix);
+                                                } else {
+                                                    toggle.borrow_mut().remove(&ix);
+                                                }
+                                            })
+                                    })
+                                    .collect::<Vec<_>>(),
+                            )
+                    }
+                })
+                .show_cancel(true)
+                .ok_text(text::end())
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text(text::cancel())
+                .on_ok(move |_, window, cx| {
+                    let chosen: Vec<ProcKey> = holders
+                        .iter()
+                        .enumerate()
+                        .filter(|(ix, _)| picked.borrow().contains(ix))
+                        .map(|(_, h)| ProcKey {
+                            pid: h.pid,
+                            start_time: h.started,
+                        })
+                        .collect();
+                    if !chosen.is_empty() {
+                        let _ = this.update(cx, |this, cx| this.end(chosen, window, cx));
+                    }
+                    true
+                })
+        });
+    }
+
     fn end(&mut self, targets: Vec<ProcKey>, window: &mut Window, cx: &mut Context<Self>) {
         let job = crate::blocking::run("hypertask-end", move || terminate_all(&targets));
         cx.spawn_in(window, async move |this, cx| {
@@ -362,6 +524,13 @@ impl Render for ProcessesView {
             .on_action(cx.listener(Self::efficiency))
             .on_action(cx.listener(Self::search_online))
             .on_action(cx.listener(Self::properties))
+            .on_action(cx.listener(Self::who_uses_file))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                let paths: Vec<PathBuf> = paths.paths().to_vec();
+                if !paths.is_empty() {
+                    this.file_lockers(paths, window, cx);
+                }
+            }))
             .child(
                 h_flex()
                     .gap_2()
