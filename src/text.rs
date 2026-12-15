@@ -439,6 +439,40 @@ pub fn explorer_failed(err: &str) -> String {
     fill(t!("Could not open Explorer: {err}"), &[("err", err)])
 }
 
+/// The context menu's question and the file-lockers dialog's title.
+pub fn who_is_using() -> &'static str {
+    t!("Who is using this file?")
+}
+
+pub fn no_process_using() -> &'static str {
+    t!("No process is using it (among the processes this user may see)")
+}
+
+/// Unelevated, the Restart Manager cannot see other users' processes or
+/// elevated ones, so an empty answer is not proof that nobody holds the file.
+/// Appended wherever the empty answer is shown.
+pub fn not_seen_hint() -> &'static str {
+    t!("Restart HyperTask as administrator to also see elevated processes and processes of other users")
+}
+
+/// Shown next to a holder the dialog will not end: a critical system process,
+/// the Idle/System pseudo-processes, or HyperTask itself.
+pub fn not_endable_note() -> &'static str {
+    t!("(not ended)")
+}
+
+/// The walk stopped early (its file limit or its time budget), or the Manager
+/// refused some files: say how many were not checked.
+pub fn file_check_truncated(checked: usize, skipped: usize) -> String {
+    let n = checked.to_string();
+    let m = skipped.to_string();
+    fill(t!("Only the first {n} files were checked; {m} more were not checked"), &[("n", &n), ("m", &m)])
+}
+
+pub fn file_check_failed(err: &str) -> String {
+    fill(t!("Checking who is using it failed: {error}"), &[("error", err)])
+}
+
 // Why a process could not be ended
 pub fn kill_gone() -> &'static str {
     t!("the process has already ended")
