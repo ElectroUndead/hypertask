@@ -870,15 +870,15 @@
   "en": "Open Windows Task Manager"
  },
  {
-  "id": "7aec0be8",
-  "key": "Administrator rights are required to open Windows Task Manager",
-  "tr": "Administrator rights are required to open Windows Task Manager",
-  "en": "Administrator rights are required to open Windows Task Manager"
- },
- {
   "id": "677644e6",
   "key": "Could not open Windows Task Manager: {why}.",
   "tr": "Could not open Windows Task Manager: {why}.",
   "en": "Could not open Windows Task Manager: {why}."
+ },
+ {
+  "id": "4a736240",
+  "key": "Windows Task Manager could not be started",
+  "tr": "Windows Task Manager could not be started",
+  "en": "Windows Task Manager could not be started"
  }
 ]

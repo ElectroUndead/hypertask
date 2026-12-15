@@ -147,6 +147,6 @@ pub const EN: &[(&str, &str)] = &[
     ("Another program already replaces Task Manager ({value}): HyperTask won't overwrite it", "Another program already replaces Task Manager ({value}): HyperTask won't overwrite it"),
     ("The Task Manager replacement could not be changed", "The Task Manager replacement could not be changed"),
     ("Open Windows Task Manager", "Open Windows Task Manager"),
-    ("Administrator rights are required to open Windows Task Manager", "Administrator rights are required to open Windows Task Manager"),
     ("Could not open Windows Task Manager: {why}.", "Could not open Windows Task Manager: {why}."),
+    ("Windows Task Manager could not be started", "Windows Task Manager could not be started"),
 ];

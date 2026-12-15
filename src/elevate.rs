@@ -1,5 +1,5 @@
-//! The elevated helper: the one short-lived process that writes the registry value Windows needs
-//! administrator rights for (see `win::replace`).
+//! The elevated helper: the short-lived process that does the jobs Windows needs administrator rights
+//! for (see `win::replace`).
 //!
 //! HyperTask shows its window unelevated. Turning the Task Manager replacement on or off means writing
 //! under HKLM, so the user is asked through the usual UAC prompt (`win::shell::relaunch_elevated`'s pattern,
@@ -9,11 +9,19 @@
 //! - `0`: done. `1`: the prompt was declined or the start failed. `2`: the registry refused (the value is
 //!   another program's, or the write itself failed).
 //!
+//! The helper also starts the real Task Manager for an administrator account running HyperTask
+//! unelevated (`--open-task-manager`): `taskmgr.exe` is an auto-elevating program there, so
+//! `CreateProcess` from a medium-integrity process is refused with `ERROR_ELEVATION_REQUIRED`, and only an
+//! elevated process can make the debugged start that bypasses the IFEO value. The helper does that start,
+//! detaches from the child at once, and exits `0` (or `2` when the start itself failed); the child
+//! keeps running, which is the point — it is not waited on.
+//!
 //! The helper inherits the sender's language and theme like the administrator restart does, so if it has to
 //! report anything it speaks the user's language; it shows no window of its own.
 
 pub(crate) const REPLACE_ARG: &str = "--replace-task-manager";
 pub(crate) const RESTORE_ARG: &str = "--restore-task-manager";
+pub(crate) const OPEN_TASKMGR_ARG: &str = "--open-task-manager";
 
 /// The exit codes the helper reports back through its process handle.
 pub(crate) const EXIT_OK: u32 = 0;
@@ -27,22 +35,32 @@ pub enum Toggle {
     Restore,
 }
 
+/// What the helper is asked to do, from the command line: a registry toggle, or one debugged start of
+/// the real Task Manager.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Job {
+    Toggle(Toggle),
+    OpenTaskManager,
+}
+
 /// Runs the helper's one job and returns the process exit code. Called from `main` before the window exists,
 /// and only when this instance is elevated (the elevated helper itself): an unelevated start with the flag is
-/// refused, so the flag can never be used to write the value quietly.
-pub fn run(toggle: Toggle) -> u32 {
+/// refused, so the flag can never be used to write the value quietly. The same refusal covers
+/// `OpenTaskManager`: without elevation its start would fail the same way the unelevated one did.
+pub fn run(job: Job) -> u32 {
     if !crate::win::shell::is_elevated() {
-        log::warn!("the Task Manager replacement helper was started without administrator rights; refusing");
+        log::warn!("the elevated helper was started without administrator rights; refusing");
         return EXIT_REFUSED;
     }
-    let result = match toggle {
-        Toggle::Replace => crate::win::replace::replace(),
-        Toggle::Restore => crate::win::replace::restore(),
+    let result = match job {
+        Job::Toggle(Toggle::Replace) => crate::win::replace::replace(),
+        Job::Toggle(Toggle::Restore) => crate::win::replace::restore(),
+        Job::OpenTaskManager => crate::win::shell::open_windows_task_manager(),
     };
     match result {
         Ok(()) => EXIT_OK,
         Err(why) => {
-            log::warn!("the Task Manager replacement could not be changed: {why}");
+            log::warn!("the elevated helper's job failed: {why}");
             EXIT_REFUSED
         }
     }
@@ -72,12 +90,27 @@ impl Outcome {
 /// Returns `Declined` at once when the start itself fails (including a declined prompt, which `ShellExecuteW`
 /// reports as a handle at or below 32).
 pub fn run_toggle(toggle: Toggle, lang: Option<&str>, theme: Option<&str>) -> Outcome {
+    run_job(Job::Toggle(toggle), lang, theme)
+}
+
+/// Starts the elevated helper to open the real Task Manager (the `ERROR_ELEVATION_REQUIRED` fallback in
+/// `win::shell`), waits for it on a background thread, and reports how it ended. The helper detaches from
+/// the Task Manager it starts, so its exit only says whether that start happened.
+pub fn run_open_task_manager(lang: Option<&str>, theme: Option<&str>) -> Outcome {
+    run_job(Job::OpenTaskManager, lang, theme)
+}
+
+/// Starts the elevated helper for `job`, waits for it on a background thread, and reports how it ended.
+/// Returns `Declined` at once when the start itself fails (including a declined prompt, which `ShellExecuteW`
+/// reports as a handle at or below 32).
+fn run_job(job: Job, lang: Option<&str>, theme: Option<&str>) -> Outcome {
     let Ok(exe) = std::env::current_exe() else {
         return Outcome::Declined;
     };
-    let flag = match toggle {
-        Toggle::Replace => REPLACE_ARG,
-        Toggle::Restore => RESTORE_ARG,
+    let flag = match job {
+        Job::Toggle(Toggle::Replace) => REPLACE_ARG,
+        Job::Toggle(Toggle::Restore) => RESTORE_ARG,
+        Job::OpenTaskManager => OPEN_TASKMGR_ARG,
     };
     let mut args: Vec<String> = vec![flag.to_string()];
     if let Some(lang) = lang.filter(|v| !v.is_empty() && !v.contains('"')) {
@@ -101,8 +134,9 @@ mod tests {
     fn an_unelevated_helper_is_refused() {
         // The test runner is unelevated: the helper must never write the value from here.
         if !crate::win::shell::is_elevated() {
-            assert_eq!(run(Toggle::Replace), EXIT_REFUSED);
-            assert_eq!(run(Toggle::Restore), EXIT_REFUSED);
+            assert_eq!(run(Job::Toggle(Toggle::Replace)), EXIT_REFUSED);
+            assert_eq!(run(Job::Toggle(Toggle::Restore)), EXIT_REFUSED);
+            assert_eq!(run(Job::OpenTaskManager), EXIT_REFUSED);
         }
     }
 

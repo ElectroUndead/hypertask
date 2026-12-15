@@ -395,12 +395,13 @@ pub fn replacement_failed() -> &'static str {
 pub fn open_windows_task_manager() -> &'static str {
     t!("Open Windows Task Manager")
 }
-/// Starting the real Task Manager needs administrator rights when the replacement is on (from #14).
-pub fn taskmgr_needs_admin() -> &'static str {
-    t!("Administrator rights are required to open Windows Task Manager")
-}
 pub fn open_taskmgr_failed(why: &str) -> String {
     fill(t!("Could not open Windows Task Manager: {why}."), &[("why", why)])
+}
+/// The elevated helper ran but could not start the real Task Manager (the elevation fallback in
+/// `win::shell`): the start itself, not the prompt, is what failed.
+pub fn taskmgr_open_failed() -> &'static str {
+    t!("Windows Task Manager could not be started")
 }
 
 // Ending processes

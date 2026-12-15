@@ -464,8 +464,11 @@ impl TaskManager {
     }
 
     /// The sidebar's "Open Windows Task Manager" row: starts the real Task Manager past the IFEO value
-    /// (`win::shell::open_windows_taskmgr`), in the background, and reports a failure as a toast. Taken from
-    /// #14, which does the same replacement; this PR folds it in so #14 can close in favour of it.
+    /// (`win::shell::open_windows_task_manager`), in the background, and reports a failure as a toast. For
+    /// an administrator account running unelevated that start is refused with `ERROR_ELEVATION_REQUIRED`,
+    /// and `win::shell` falls back to the elevated helper (`--open-task-manager`) behind the usual UAC
+    /// prompt. Taken from #14, which does the same replacement; this PR folds it in so #14 can close in
+    /// favour of it.
     pub fn open_windows_task_manager(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let job =
             crate::blocking::run("hypertask-win-taskmgr", crate::win::shell::open_windows_task_manager);

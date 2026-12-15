@@ -2,7 +2,7 @@
 //! (gelenmedya/rustyfiles#1156); both `--lang ru-RU` and `--lang=ru-RU` are read. Anything else is ignored, so a
 //! newer rustyfiles that passes more does not stop an older add-on from starting.
 
-use crate::elevate::{REPLACE_ARG, RESTORE_ARG, Toggle};
+use crate::elevate::{Job, OPEN_TASKMGR_ARG, REPLACE_ARG, RESTORE_ARG, Toggle};
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Args {
@@ -11,9 +11,9 @@ pub struct Args {
     pub theme: Option<String>,
     /// `--after <pid>`: the instance that restarted this one as administrator; waited for before anything else.
     pub after: Option<u32>,
-    /// `--replace-task-manager` / `--restore-task-manager`: this start is the elevated helper that writes the
-    /// Task Manager replacement and exits (gelenmedya/hypertask#1).
-    pub toggle: Option<Toggle>,
+    /// `--replace-task-manager` / `--restore-task-manager` / `--open-task-manager`: this start is the
+    /// elevated helper that does its one job and exits (gelenmedya/hypertask#1).
+    pub job: Option<Job>,
 }
 
 impl Args {
@@ -43,11 +43,15 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Args {
             continue;
         }
         if name == REPLACE_ARG {
-            out.toggle = Some(Toggle::Replace);
+            out.job = Some(Job::Toggle(Toggle::Replace));
             continue;
         }
         if name == RESTORE_ARG {
-            out.toggle = Some(Toggle::Restore);
+            out.job = Some(Job::Toggle(Toggle::Restore));
+            continue;
+        }
+        if name == OPEN_TASKMGR_ARG {
+            out.job = Some(Job::OpenTaskManager);
             continue;
         }
         let slot = match name.as_str() {
@@ -95,10 +99,12 @@ mod tests {
 
     #[test]
     fn the_task_manager_toggle_flags_are_read() {
-        assert_eq!(p(&["--replace-task-manager"]).toggle, Some(crate::elevate::Toggle::Replace));
-        assert_eq!(p(&["--restore-task-manager", "--lang", "ru-RU"]).toggle, Some(crate::elevate::Toggle::Restore));
+        assert_eq!(p(&["--replace-task-manager"]).job, Some(crate::elevate::Job::Toggle(crate::elevate::Toggle::Replace)));
+        assert_eq!(p(&["--restore-task-manager", "--lang", "ru-RU"]).job, Some(crate::elevate::Job::Toggle(crate::elevate::Toggle::Restore)));
+        assert_eq!(p(&["--open-task-manager"]).job, Some(crate::elevate::Job::OpenTaskManager));
+        assert_eq!(p(&["--open-task-manager", "--lang", "ru-RU"]).lang.as_deref(), Some("ru-RU"));
         assert_eq!(p(&["--replace-task-manager", "--lang", "ru-RU"]).lang.as_deref(), Some("ru-RU"));
-        assert_eq!(Args::default().toggle, None);
+        assert_eq!(Args::default().job, None);
     }
 
     #[test]

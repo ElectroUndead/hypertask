@@ -74,7 +74,31 @@ pub fn open_services_console() {
 /// Windows starts the real program from its full path and never consults the value (from #14; it supersedes
 /// the renamed-copy idea, which does not start on recent Windows — see `win::replace`). Whether the
 /// replacement is on or not, this opens the real one; the sidebar's row reports a failure as a toast.
+///
+/// For an administrator account running HyperTask unelevated, `taskmgr.exe` is an auto-elevating program and
+/// this medium-integrity `CreateProcess` is refused with `ERROR_ELEVATION_REQUIRED` (measured on Windows 10
+/// by the maintainer). The only other way in, `ShellExecute`, goes through the elevation service and reads
+/// the IFEO value, so it would start HyperTask again. That one failure therefore goes through the elevated
+/// helper (`--open-task-manager`), which makes the same debugged start from an elevated token behind the
+/// usual UAC prompt. A standard (non-administrator) account never sees it: `taskmgr.exe` runs unelevated
+/// for it, so the direct start above succeeds.
 pub fn open_windows_task_manager() -> Result<(), String> {
+    match start_task_manager() {
+        Ok(()) => Ok(()),
+        Err(Launch::ElevationRequired) => open_windows_task_manager_elevated(),
+        Err(Launch::Failed(e)) => Err(e),
+    }
+}
+
+/// How starting the real Task Manager directly from this process can end: it started, the token was too
+/// low for an auto-elevating `taskmgr.exe` (the helper's case), or it failed some other way (the toast's
+/// text). Split out so the fallback decision is the only thing tied to the elevation error.
+enum Launch {
+    ElevationRequired,
+    Failed(String),
+}
+
+fn start_task_manager() -> Result<(), Launch> {
     let exe = system_taskmgr_path();
     let exe_w: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut cmd_w: Vec<u16> = format!("\"{}\"", exe.display()).encode_utf16().chain(Some(0)).collect();
@@ -102,9 +126,9 @@ pub fn open_windows_task_manager() -> Result<(), String> {
     if let Err(e) = created {
         use windows::Win32::Foundation::ERROR_ELEVATION_REQUIRED;
         if e.code() == ERROR_ELEVATION_REQUIRED.to_hresult() {
-            return Err(crate::text::taskmgr_needs_admin().to_string());
+            return Err(Launch::ElevationRequired);
         }
-        return Err(e.to_string());
+        return Err(Launch::Failed(e.to_string()));
     }
 
     // SAFETY: `pi.dwProcessId`, `pi.hThread`, and `pi.hProcess` were initialized by `CreateProcessW`.
@@ -112,7 +136,19 @@ pub fn open_windows_task_manager() -> Result<(), String> {
         let detach = DebugActiveProcessStop(pi.dwProcessId);
         let _ = CloseHandle(pi.hThread);
         let _ = CloseHandle(pi.hProcess);
-        detach.map_err(|e| e.to_string())
+        detach.map_err(|e| Launch::Failed(e.to_string()))
+    }
+}
+
+/// The elevation fallback: the elevated helper (`--open-task-manager`) makes the debugged start from an
+/// administrator token, behind the UAC prompt the user already knows from the replacement toggle. A
+/// declined prompt reads as the cancelled toast the toggle uses; a helper that ran but could not start
+/// Task Manager says so.
+fn open_windows_task_manager_elevated() -> Result<(), String> {
+    match crate::elevate::run_open_task_manager(Some(&crate::i18n::active_tag()), None) {
+        crate::elevate::Outcome::Done => Ok(()),
+        crate::elevate::Outcome::Declined => Err(crate::text::replacement_cancelled().to_string()),
+        crate::elevate::Outcome::Refused => Err(crate::text::taskmgr_open_failed().to_string()),
     }
 }
 
@@ -200,5 +236,20 @@ mod tests {
         let args = ["--lang".to_string(), "ru-RU".to_string()];
         assert_eq!(command_line(&args), "\"--lang\" \"ru-RU\"");
         assert_eq!(command_line(&[]), "");
+    }
+
+    /// The direct debugged start, exercised for real: whichever way it ends, it must not error the way an
+    /// unhandled start would (a missing `taskmgr.exe`, a refused detach). `ElevationRequired` — the
+    /// auto-elevation refusal an administrator account gets unelevated — is a legitimate end, and the one
+    /// the elevated helper exists for; `open_windows_task_manager` handles it. This test only reaches the
+    /// helper path through that function, never by starting it from here under a UAC prompt.
+    #[test]
+    #[ignore = "live: starts the real Task Manager (or proves the elevation refusal)"]
+    fn the_real_task_manager_starts_or_refuses_elevation() {
+        match start_task_manager() {
+            Ok(()) => {}
+            Err(Launch::ElevationRequired) => {}
+            Err(Launch::Failed(why)) => panic!("starting the real Task Manager failed for another reason: {why}"),
+        }
     }
 }

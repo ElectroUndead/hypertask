@@ -21,7 +21,10 @@
 //!   `taskmgr.exe` exits at once on recent Windows (measured on this machine: a copy named anything else
 //!   exits with code 58 and shows no window). The sidebar's "Open Windows Task Manager" row therefore
 //!   starts the real one by full path with `DEBUG_ONLY_THIS_PROCESS` and an immediate detach, which never
-//!   consults the value (`win::shell`, from #14), and reports a failure as a toast.
+//!   consults the value (`win::shell`, from #14), and reports a failure as a toast. For an administrator
+//!   account running HyperTask unelevated, that debugged start is itself refused (`ERROR_ELEVATION_REQUIRED`),
+//!   and the row falls back to the elevated helper's `--open-task-manager` job, which makes the same start
+//!   from an elevated token behind the UAC prompt.
 
 use std::path::Path;
 
