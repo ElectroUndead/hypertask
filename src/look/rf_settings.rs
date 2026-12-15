@@ -17,6 +17,15 @@ pub enum ThemePref {
 
 impl ThemePref {
     /// The value as rustyfiles stores it (and passes it in `--theme`); anything unknown follows the system.
+    pub fn code(&self) -> &'static str {
+        match self {
+            ThemePref::System => "system",
+            ThemePref::Light => "light",
+            ThemePref::Dark => "dark",
+            ThemePref::Black => "black",
+        }
+    }
+
     pub fn from_setting(value: &str) -> ThemePref {
         match value.trim().to_ascii_lowercase().as_str() {
             "light" => ThemePref::Light,

@@ -32,6 +32,7 @@ pub fn init(arg: Option<&str>) {
     let table = code.and_then(|c| LOCALES.iter().find(|l| l.0 == c)).and_then(|l| parse(l.1));
     // English and Turkish (whose texts are English for now) keep the decimal point their texts are written with.
     let decimal_comma = table.is_some() && uses_decimal_comma(&tag);
+    let _ = ACTIVE_TAG.set(tag);
     let _ = ACTIVE.set(Active { table, decimal_comma });
 }
 
@@ -85,6 +86,15 @@ fn system_tag() -> Option<String> {
     let mut buf = [0u16; 85];
     let n = unsafe { LCIDToLocaleName(GetUserDefaultUILanguage() as u32, Some(&mut buf), 0) };
     (n > 1).then(|| String::from_utf16_lossy(&buf[..n as usize - 1]))
+}
+
+/// The language of this run, for handing on to a helper process: the `--lang` value it was started with,
+/// or the Windows tag it fell back to. Stored at `init` so the elevated helper speaks the user's language.
+static ACTIVE_TAG: OnceLock<String> = OnceLock::new();
+
+/// The tag `init` settled on (see `ACTIVE_TAG`).
+pub fn active_tag() -> String {
+    ACTIVE_TAG.get().cloned().unwrap_or_else(|| "en".to_string())
 }
 
 /// Languages that write a decimal point; the rest of those HyperTask can be shown in use a comma.

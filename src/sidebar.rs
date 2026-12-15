@@ -19,6 +19,10 @@ pub struct SidebarState {
     pub cards: Vec<Card>,
     /// How far the charts have still to glide after the last point (see `history::slide`).
     pub slide: f32,
+    /// The Task Manager replacement's state, read once in the background and after each toggle: HyperTask in
+    /// place of Windows' Task Manager, another program's, or Windows' own (see `win::replace`). `None` until
+    /// the first read lands; the rows are then not drawn.
+    pub replacement: Option<crate::win::replace::Replacement>,
     /// The card list's scroll position, kept by `TaskManager` between frames.
     pub scroll: ScrollHandle,
     /// The shortcut key that opens HyperTask, as "Ctrl+Alt+T"; `None` when there is none.
@@ -106,6 +110,75 @@ fn nav_item(page: Page, active: bool, look: &Look, cx: &mut Context<TaskManager>
         .child(page.label())
         .on_click(cx.listener(move |this, _, _, cx| this.open(page, cx)))
         .into_any_element()
+}
+
+/// The Task Manager replacement rows at the sidebar's foot, above the elevation row
+/// (gelenmedya/hypertask#1): while HyperTask replaces Windows' Task Manager, Ctrl+Shift+Esc opens HyperTask,
+/// so the row offers to restore the default and — since #14's `DEBUG_ONLY_THIS_PROCESS` start (see
+/// `win::shell`) — to open the real one past the value; while another program owns the replacement, the row
+/// says so, still offers the real Task Manager past it, and does nothing to the value; otherwise it offers
+/// the replacement and the real Task Manager's own start.
+fn replacement_rows(replacement: &crate::win::replace::Replacement, look: &Look, cx: &mut Context<TaskManager>) -> AnyElement {
+    use crate::win::replace::Replacement;
+    let p = &look.palette;
+    let row = |id: &'static str, label: String, active: bool, cx: &mut Context<TaskManager>| {
+        h_flex()
+            .id(id)
+            .gap_2()
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .text_xs()
+            .text_color(p.text_secondary)
+            .cursor_pointer()
+            .hover(|s| s.bg(p.hover))
+            .child(if active {
+                Icon::new(IconName::Check).small()
+            } else {
+                Icon::new(IconName::Info).path("icons/shield.svg").small()
+            })
+            .child(div().flex_1().min_w_0().child(label))
+            .on_click(cx.listener(move |this, _, window, cx| this.toggle_task_manager_replacement(window, cx)))
+            .into_any_element()
+    };
+    // the real Task Manager, past the IFEO value when there is one (from #14): a background start whose
+    // failure is reported as a toast by `TaskManager::open_windows_task_manager`
+    let open_real = div()
+        .id("open-windows-task-manager")
+        .px_3()
+        .py_2()
+        .rounded_md()
+        .text_xs()
+        .text_color(p.text_secondary)
+        .cursor_pointer()
+        .hover(|s| s.bg(p.hover))
+        .child(text::open_windows_task_manager())
+        .on_click(cx.listener(|this, _, window, cx| this.open_windows_task_manager(window, cx)))
+        .into_any_element();
+    match replacement {
+        Replacement::Ours { .. } => v_flex()
+            .gap_0p5()
+            .child(row("restore-task-manager", text::restore_task_manager().to_string(), true, cx))
+            .child(open_real)
+            .into_any_element(),
+        Replacement::Other { value } => v_flex()
+            .gap_0p5()
+            .child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .text_xs()
+                    .text_color(p.text_tertiary)
+                    .child(text::replacement_other(value)),
+            )
+            .child(open_real)
+            .into_any_element(),
+        Replacement::Windows => v_flex()
+            .gap_0p5()
+            .child(row("replace-task-manager", text::replace_task_manager().to_string(), false, cx))
+            .child(open_real)
+            .into_any_element(),
+    }
 }
 
 pub fn render(state: SidebarState, look: &Look, cx: &mut Context<TaskManager>) -> AnyElement {
@@ -206,6 +279,11 @@ pub fn render(state: SidebarState, look: &Look, cx: &mut Context<TaskManager>) -
         .child(div().flex_none().h(px(1.)).mx_1().my_2().bg(p.divider))
         .children(nav.into_iter().map(|item| div().flex_none().child(item)))
         .child(div().flex_1())
+        .child(match &state.replacement {
+            // `None` until the first background read lands: no rows rather than a guessed one
+            Some(r) => replacement_rows(r, look, cx),
+            None => div().into_any_element(),
+        })
         .child(div().flex_none().child(shortcut))
         .child(div().flex_none().child(elevation))
         .into_any_element()
