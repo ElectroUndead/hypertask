@@ -183,7 +183,12 @@ pub fn detail(label: &str, value: &str) -> String {
 
 /// A chart point's age in the tooltip: "−12 s".
 pub fn seconds_ago(n: usize) -> String {
-    fill(t!("−{n} s"), &[("n", &n.to_string())])
+    if n >= 90 {
+        let m = n / 60;
+        fill(t!("−{m} min"), &[("m", &m.to_string())])
+    } else {
+        fill(t!("−{n} s"), &[("n", &n.to_string())])
+    }
 }
 
 // Elevation
