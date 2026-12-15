@@ -870,6 +870,12 @@
   "en": "Checking who is using it failed: {error}"
  },
  {
+  "id": "5f3c9d2a",
+  "key": "−{m} min",
+  "tr": "−{m} min",
+  "en": "−{m} min"
+ },
+ {
   "id": "986145af",
   "key": "Health",
   "tr": "Health",

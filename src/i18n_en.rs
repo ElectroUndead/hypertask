@@ -147,6 +147,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Restart HyperTask as administrator to also see elevated processes and processes of other users", "Restart HyperTask as administrator to also see elevated processes and processes of other users"),
     ("(not ended)", "(not ended)"),
     ("Checking who is using it failed: {error}", "Checking who is using it failed: {error}"),
+    ("−{m} min", "−{m} min"),
     ("Health", "Health"),
     ("Healthy", "Healthy"),
     ("Failing", "Failing"),
