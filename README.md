@@ -66,9 +66,9 @@ CPU and 120 MB.
   marked with a green leaf. Windows 10 can set it but not report it, so there the leaf follows the idle priority
   class.
 - Leak hints: a warning sign marks a process whose handle count is far beyond normal or keeps rising over the last
-  ten minutes, a parent with an unusual number of live children apart from Windows' own hosts, or one of several
-  idle leftovers of a program whose parent is gone. It is a hint, not a diagnosis: the sign's tooltip says what was
-  seen, and ending the process (or not) stays the user's call.
+  ten minutes, a parent with an unusual number of live children (copies of its own program, such as a browser's tabs,
+  and Windows' own hosts are not counted), or one of several idle leftovers of a program whose parent is gone. It is
+  a hint, not a diagnosis: the sign's tooltip says what was seen, and ending the process (or not) stays the user's call.
 - Open file location, Search online (Bing, as Task Manager does) and the program file's Properties, from the context
   menu.
 - "Who is using this file?" (context menu, for a program file) and dropping a file or folder onto the Processes

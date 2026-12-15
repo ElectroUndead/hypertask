@@ -32,7 +32,8 @@ const MIN_SPAN: Duration = Duration::from_secs(10 * 60);
 /// At this many open handles a process is flagged at once, without waiting for a series. Measured on a
 /// busy desktop, the busiest ordinary process held about 9,000; this is an order of magnitude above that.
 const EXTREME_HANDLES: u32 = 100_000;
-/// Live children from which a parent is flagged, apart from Windows' own hosts (see `is_system_host`).
+/// Live children from which a parent is flagged, apart from Windows' own hosts (see `is_system_host`) and
+/// copies of the parent's own program (see `same_program`).
 const MIN_CHILDREN: usize = 25;
 /// Leftovers of one program from which its members are flagged. Five is the smallest group that cannot
 /// be one program's normal children coming and going (a browser keeps a handful of idle helpers for
@@ -208,6 +209,9 @@ impl LeakWatch {
                 }
             }
             match real_parent(r) {
+                // A copy of the parent's own program is its worker, not a child it forgot: a browser
+                // runs one per tab and extension, so 25 of them is an ordinary afternoon.
+                Some(ppid) if by_pid.get(&ppid).is_some_and(|parent| same_program(parent, r)) => {}
                 Some(ppid) => *children.entry(ppid).or_default() += 1,
                 None if idle >= MIN_SPAN && r.pid > 4 => {
                     if let Some(exe) = &r.exe {
@@ -234,6 +238,15 @@ impl LeakWatch {
             }
         }
         findings
+    }
+}
+
+/// Whether `child` runs the parent's own program file. Only known paths are compared, so a child whose
+/// path could not be read still counts.
+fn same_program(parent: &Obs, child: &Obs) -> bool {
+    match (&parent.exe, &child.exe) {
+        (Some(a), Some(b)) => a.as_os_str().eq_ignore_ascii_case(b.as_os_str()),
+        _ => false,
     }
 }
 
@@ -392,6 +405,21 @@ mod tests {
         rows.push(obs(200, Some(1), 20, 0, 10, None));
         let found = watch.observe(t0, &rows);
         assert_eq!(found.get(&key(1, 10)), Some(&LeakKind::Children));
+    }
+
+    #[test]
+    fn a_browser_is_not_flagged_for_its_own_workers() {
+        // Brave with 32 tabs and extensions: 32 copies of brave.exe under the main one, which is
+        // the browser working, not leaking. A different program among them still counts.
+        let t0 = Instant::now();
+        let mut watch = LeakWatch::new();
+        let exe = r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe";
+        let mut rows = vec![obs(1, None, 10, 0, 10, Some(exe))];
+        rows.extend((0..32).map(|i| obs(100 + i, Some(1), 20, 0, 10, Some(&exe.to_uppercase()))));
+        assert!(watch.observe(t0, &rows).is_empty(), "the browser's own workers were counted");
+        rows.extend((0..25).map(|i| obs(300 + i, Some(1), 20, 0, 10, Some(r"C:\Windows\System32\conhost.exe"))));
+        let found = watch.observe(t0, &rows);
+        assert_eq!(found.get(&key(1, 10)), Some(&LeakKind::Children), "other programs' children still count");
     }
 
     #[test]
