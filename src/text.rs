@@ -153,6 +153,27 @@ pub fn disk_label(n: u32, letters: &[char]) -> String {
 pub fn adapter() -> &'static str {
     t!("Adapter")
 }
+pub fn disk_health() -> &'static str {
+    t!("Health")
+}
+pub fn disk_healthy() -> &'static str {
+    t!("Healthy")
+}
+pub fn disk_failing() -> &'static str {
+    t!("Failing")
+}
+pub fn temperature() -> &'static str {
+    t!("Temperature")
+}
+pub fn disk_wear_used() -> &'static str {
+    t!("Percentage used")
+}
+pub fn disk_spare() -> &'static str {
+    t!("Available spare")
+}
+pub fn disk_reallocated() -> &'static str {
+    t!("Reallocated sectors")
+}
 pub fn ipv4_address() -> &'static str {
     t!("IPv4 address")
 }

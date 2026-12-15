@@ -96,7 +96,10 @@ The tab shows every device at once, each with its last 60 seconds as a chart tha
 point, as Task Manager's charts do. The hour is kept in memory, so a panel opened full width charts the whole hour.
 Click a panel, or its card in the sidebar, to open it full width with its details; click again or press <kbd>Esc</kbd>
 to close it. Each physical disk has its own card and panel: "Disk 1 (C:)" with its model, active time, read and write
-speed, response time, capacity, type and whether Windows is on it.
+speed, response time, capacity, type and whether Windows is on it — plus, when the drive reports it, its health:
+Healthy/Failing, temperature, percentage of rated endurance used and available spare (NVMe), or reallocated sectors
+(SMART). NVMe health is read only behind Microsoft's `stornvme` miniport; SMART for SATA drives needs administrator
+rights and shows when HyperTask runs elevated.
 
 The numbers are the performance counters Windows' own Task Manager reads, all available without administrator rights
 (`src/win/pdh.rs`). Committed and cached memory come from `GetPerformanceInfo`. Disk and network charts scale to the
