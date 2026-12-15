@@ -2,6 +2,7 @@
 //! them off the UI thread (see `crate::blocking`).
 
 pub mod appinfo;
+pub mod filelock;
 pub mod hwinfo;
 pub mod icons;
 pub mod netetw;

@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::snapshot::{ProcInfo, ProcKey, Snapshot};
+use crate::snapshot::{LeakKind, ProcInfo, ProcKey, Snapshot};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ViewMode {
@@ -79,6 +79,8 @@ pub struct Row {
     pub net_bps: Option<u64>,
     /// Efficiency mode is on: for a group, in every one of its processes.
     pub efficiency: bool,
+    /// The collector suspects a leak in this row (for a group: in any of its processes).
+    pub leak: Option<LeakKind>,
     pub depth: u16,
     /// The row can be expanded (it has children / members).
     pub expandable: bool,
@@ -153,6 +155,7 @@ fn proc_row(p: &ProcInfo, depth: u16) -> Row {
         gpu: p.gpu,
         net_bps: p.net_bps,
         efficiency: p.efficiency,
+        leak: p.leak,
         depth,
         expandable: false,
         expanded: false,
@@ -307,6 +310,7 @@ fn build_types(snap: &Snapshot, view: &ViewState) -> Vec<Row> {
                 gpu: members.iter().map(|p| p.gpu).sum::<f32>().min(100.0),
                 net_bps: members.iter().map(|p| p.net_bps).sum(),
                 efficiency: members.iter().all(|p| p.efficiency),
+                leak: members.iter().find_map(|p| p.leak),
                 depth: 0,
                 expandable: true,
                 expanded: !view.filter.is_empty() || view.expanded_apps.contains(&key),
@@ -334,6 +338,7 @@ fn build_types(snap: &Snapshot, view: &ViewState) -> Vec<Row> {
             gpu: 0.0,
             net_bps: None,
             efficiency: false,
+            leak: None,
             depth: 0,
             expandable: false,
             expanded: false,
@@ -427,6 +432,7 @@ mod tests {
             io_bps: 0,
             gpu: 0.0,
             net_bps: None,
+            leak: None,
         }
     }
 
@@ -681,5 +687,25 @@ mod tests {
         };
         assert!(row_targets(&s, &RowKey::Proc(gone)).is_empty());
         assert!(tree_targets(&s, gone).is_empty());
+    }
+
+    #[test]
+    fn a_leak_hint_reaches_the_row_and_its_group() {
+        let mut leaky = p(7, None, "leaky.exe", 100, 0.0, 0);
+        leaky.leak = Some(LeakKind::Handles);
+        let s = snap(vec![leaky, p(8, None, "leaky.exe", 101, 0.0, 0)]);
+        let rows = build_rows(&s, &ViewState::default());
+        let row = rows.iter().find(|r| r.pid == Some(7)).expect("leaky row");
+        assert_eq!(row.leak, Some(LeakKind::Handles));
+        let view = ViewState {
+            mode: ViewMode::Types,
+            ..Default::default()
+        };
+        let rows = build_rows(&s, &view);
+        let head = rows
+            .iter()
+            .find(|r| matches!(r.key, RowKey::App(_)))
+            .expect("group row");
+        assert_eq!(head.leak, Some(LeakKind::Handles));
     }
 }
