@@ -341,7 +341,7 @@ fn network() -> Option<Network> {
 }
 
 const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
-const IOCTL_DFP_GET_FAILURE_PREDICTION: u32 = 0x002D_1100;
+const IOCTL_STORAGE_PREDICT_FAILURE: u32 = 0x002D_1100;
 const IOCTL_DISK_GET_DRIVE_GEOMETRY_EX: u32 = 0x0007_00A0;
 const IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: u32 = 0x0056_0000;
 
@@ -450,7 +450,8 @@ fn kind_of(bus: u32, seek_penalty: Option<bool>, removable: bool) -> Option<Stri
 
 /// The SMART attributes of a 512-byte drive-data sector at the health fields worth showing: the
 /// temperature (C2h, first raw byte) and the reallocated-sector count (05h raw value). The table starts
-/// at byte 2 of the sector, 30 entries of 12 bytes (to byte 362), and a zero id ends it.
+/// at byte 2 of the sector, 30 entries of 12 bytes (to byte 362; id, flags, current, worst, raw[6],
+/// reserved), and a zero id ends it.
 fn parse_smart_sector(sector: &[u8]) -> DiskHealth {
     let mut health = DiskHealth::default();
     let mut at = 2usize;
@@ -459,14 +460,14 @@ fn parse_smart_sector(sector: &[u8]) -> DiskHealth {
         match entry[0] {
             0 => break,
             0xC2 => {
-                let temp = entry[6] as i32;
+                let temp = entry[5] as i32;
                 if (1..100).contains(&temp) {
                     health.temp_c = Some(temp);
                 }
             }
             0x05 => {
                 let mut raw = [0u8; 8];
-                raw[..6].copy_from_slice(&entry[6..12]);
+                raw[..6].copy_from_slice(&entry[5..11]);
                 health.reallocated = Some(u64::from_le_bytes(raw));
             }
             _ => {}
@@ -484,7 +485,7 @@ fn parse_smart_sector(sector: &[u8]) -> DiskHealth {
 fn smart_health(path: &str) -> Option<DiskHealth> {
     let own = Device::open_with(path, 0x8000_0000).or_else(|| Device::open_with(path, 0x8000_0000 | 0x4000_0000));
     let dev = own?;
-    let data = dev.ioctl(IOCTL_DFP_GET_FAILURE_PREDICTION, &[], 516)?;
+    let data = dev.ioctl(IOCTL_STORAGE_PREDICT_FAILURE, &[], 516)?;
     if data.len() < 516 {
         return None;
     }
@@ -857,7 +858,7 @@ mod tests {
         let mut sector = vec![0u8; 512];
         let mut put = |at: usize, id: u8, raw: [u8; 6]| {
             sector[at] = id;
-            sector[at + 6..at + 12].copy_from_slice(&raw);
+            sector[at + 5..at + 11].copy_from_slice(&raw);
         };
         put(2, 0x05, [3, 0, 0, 0, 0, 0]);
         put(14, 0xC2, [41, 20, 55, 0, 0, 0]);
