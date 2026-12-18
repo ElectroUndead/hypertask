@@ -23,9 +23,9 @@ use crate::keys::{self, Back, Layers, Step};
 use crate::look::Look;
 use crate::look::palette::Palette;
 use crate::text;
-use crate::win::services::{Action, GroupCache, Service, ServiceError, State};
+use crate::win::services::{Action, GroupCache, Service, ServiceError, StartType, State};
 
-crate::actions!(services, [StartService, StopService, RestartService, OpenServices, SearchService]);
+crate::actions!(services, [StartService, StopService, RestartService, OpenServices, SearchService, StartAutomatic, StartManual, StartDisabled]);
 
 pub const CONTEXT: &str = "Services";
 
@@ -43,17 +43,19 @@ enum Key {
     Pid,
     Display,
     State,
+    Start,
     Group,
 }
 
 /// A column: its key, its title, its width and what it sorts by.
 type ColumnDef = (&'static str, fn() -> &'static str, f32, Key);
 
-const COLUMNS: [ColumnDef; 5] = [
+const COLUMNS: [ColumnDef; 6] = [
     ("name", text::col_name, 200.0, Key::Name),
     ("pid", text::col_pid, 80.0, Key::Pid),
     ("display", text::col_description, 360.0, Key::Display),
     ("state", text::col_status, 110.0, Key::State),
+    ("start", text::col_start_type, 110.0, Key::Start),
     ("group", text::col_group, 160.0, Key::Group),
 ];
 
@@ -74,6 +76,15 @@ fn state_text(s: State) -> &'static str {
         State::Stopping => text::service_stopping(),
         State::Paused => text::service_paused(),
         State::Stopped => text::service_stopped(),
+    }
+}
+
+fn start_text(s: StartType) -> &'static str {
+    match s {
+        StartType::Automatic => text::start_automatic(),
+        StartType::Manual => text::start_manual(),
+        StartType::Disabled => text::start_disabled(),
+        StartType::Other => text::start_other(),
     }
 }
 
@@ -99,6 +110,7 @@ impl ServiceTable {
                 Key::Pid => a.pid.cmp(&b.pid),
                 Key::Display => a.display.to_lowercase().cmp(&b.display.to_lowercase()),
                 Key::State => a.state.cmp(&b.state),
+                Key::Start => a.start.cmp(&b.start),
                 Key::Group => a.group.cmp(&b.group),
             };
             let o = if desc { o.reverse() } else { o };
@@ -178,6 +190,7 @@ impl TableDelegate for ServiceTable {
                 state_text(s.state).to_string(),
                 if s.state == State::Stopped { p.text_tertiary } else { p.text },
             ),
+            Key::Start => (s.start.map(start_text).unwrap_or_default().to_string(), p.text_secondary),
             Key::Group => (s.group.clone().unwrap_or_default(), p.text_secondary),
         };
         div().truncate().text_color(color).child(value)
@@ -191,6 +204,10 @@ impl TableDelegate for ServiceTable {
         menu.menu_with_disabled(text::service_start(), Box::new(StartService), s.state != State::Stopped)
             .menu_with_disabled(text::service_stop(), Box::new(StopService), !running)
             .menu_with_disabled(text::service_restart(), Box::new(RestartService), !running)
+            .separator()
+            .menu_with_disabled(text::start_set_automatic(), Box::new(StartAutomatic), s.start.is_none_or(|t| t == StartType::Automatic))
+            .menu_with_disabled(text::start_set_manual(), Box::new(StartManual), s.start.is_none_or(|t| t == StartType::Manual))
+            .menu_with_disabled(text::start_set_disabled(), Box::new(StartDisabled), s.start.is_none_or(|t| t == StartType::Disabled))
             .separator()
             .menu(text::open_services(), Box::new(OpenServices))
             .menu(text::search_online(), Box::new(SearchService))
@@ -324,8 +341,9 @@ impl ServicesView {
                                 .update(cx, |this, cx| {
                                     this.update_table(cx, move |d| {
                                         for s in &mut d.all {
-                                            if let Some(g) = known.get(&s.name) {
-                                                s.group = g.clone();
+                                            if let Some(Some(c)) = known.get(&s.name) {
+                                                s.group = c.group.clone();
+                                                s.start = Some(c.start);
                                             }
                                         }
                                     })
@@ -489,6 +507,53 @@ impl ServicesView {
         .detach();
     }
 
+    /// Changes the selected service's start type, off the window's thread. Most services need administrator rights:
+    /// the error says so, as for Start and Stop.
+    fn set_start(&mut self, start: StartType, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = self.selected(cx) else { return };
+        let (name, display) = (s.name.clone(), s.display.clone());
+        let elevated = self.elevated;
+        let groups = self.groups.clone();
+        let job = crate::blocking::run("hypertask-service-config", {
+            let name = name.clone();
+            move || crate::win::services::set_start_type(&name, start)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(result) = job.await else { return };
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(()) => {
+                    groups.lock().unwrap_or_else(|e| e.into_inner()).set_start(&name, start);
+                    this.update_table(cx, move |d| {
+                        if let Some(row) = d.all.iter_mut().find(|r| r.name == name) {
+                            row.start = Some(start);
+                        }
+                    });
+                }
+                Err(e) => {
+                    let mut msg = text::service_failed(&display, &e.to_string());
+                    if e == ServiceError::AccessDenied && !elevated {
+                        msg += " ";
+                        msg += text::restart_as_admin_hint();
+                    }
+                    window.push_notification(Notification::error(msg), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn start_automatic(&mut self, _: &StartAutomatic, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_start(StartType::Automatic, window, cx);
+    }
+
+    fn start_manual(&mut self, _: &StartManual, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_start(StartType::Manual, window, cx);
+    }
+
+    fn start_disabled(&mut self, _: &StartDisabled, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_start(StartType::Disabled, window, cx);
+    }
+
     fn start(&mut self, _: &StartService, window: &mut Window, cx: &mut Context<Self>) {
         self.run(Action::Start, window, cx);
     }
@@ -616,6 +681,9 @@ impl Render for ServicesView {
             .on_action(cx.listener(Self::start))
             .on_action(cx.listener(Self::stop))
             .on_action(cx.listener(Self::restart))
+            .on_action(cx.listener(Self::start_automatic))
+            .on_action(cx.listener(Self::start_manual))
+            .on_action(cx.listener(Self::start_disabled))
             .on_action(cx.listener(Self::open_services))
             .on_action(cx.listener(Self::search_online))
             .on_action(cx.listener(Self::back))
@@ -674,7 +742,7 @@ mod tests {
     use super::{Key, Palette, Service, ServiceTable, State};
 
     fn svc(name: &str, display: &str, state: State) -> Service {
-        Service { name: name.into(), display: display.into(), pid: None, state, group: None }
+        Service { name: name.into(), display: display.into(), pid: None, state, group: None, start: None }
     }
 
     fn table() -> ServiceTable {

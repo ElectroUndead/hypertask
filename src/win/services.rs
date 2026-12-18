@@ -7,6 +7,10 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_MORE_DATA};
 use windows::Win32::System::Services::{
+    ChangeServiceConfigW, ENUM_SERVICE_TYPE, SERVICE_AUTO_START, SERVICE_CHANGE_CONFIG, SERVICE_DEMAND_START,
+    SERVICE_DISABLED, SERVICE_ERROR, SERVICE_START_TYPE,
+};
+use windows::Win32::System::Services::{
     CloseServiceHandle, ControlService, ENUM_SERVICE_STATUS_PROCESSW, EnumServicesStatusExW, OpenSCManagerW,
     OpenServiceW, QUERY_SERVICE_CONFIGW, QueryServiceConfigW, QueryServiceStatusEx, SC_ENUM_PROCESS_INFO, SC_HANDLE,
     SC_MANAGER_CONNECT, SC_MANAGER_ENUMERATE_SERVICE, SC_STATUS_PROCESS_INFO, SERVICE_CONTROL_STOP, SERVICE_PAUSED,
@@ -35,6 +39,45 @@ pub struct Service {
     pub state: State,
     /// The svchost group from its command line ("netsvcs" from `-k netsvcs`), else its load order group.
     pub group: Option<String>,
+    /// How the service starts; read with the group, so `None` until then.
+    pub start: Option<StartType>,
+}
+
+/// When a service starts. Boot and System are drivers' types; a Win32 service is one of the other three.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum StartType {
+    Automatic,
+    Manual,
+    Disabled,
+    Other,
+}
+
+impl StartType {
+    fn from_raw(raw: u32) -> StartType {
+        match raw {
+            r if r == SERVICE_AUTO_START.0 => StartType::Automatic,
+            r if r == SERVICE_DEMAND_START.0 => StartType::Manual,
+            r if r == SERVICE_DISABLED.0 => StartType::Disabled,
+            _ => StartType::Other,
+        }
+    }
+
+    /// What `ChangeServiceConfigW` takes; `Other` is never written.
+    fn raw(self) -> Option<SERVICE_START_TYPE> {
+        match self {
+            StartType::Automatic => Some(SERVICE_AUTO_START),
+            StartType::Manual => Some(SERVICE_DEMAND_START),
+            StartType::Disabled => Some(SERVICE_DISABLED),
+            StartType::Other => None,
+        }
+    }
+}
+
+/// What one service's configuration says, read once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Config {
+    pub group: Option<String>,
+    pub start: StartType,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,7 +136,7 @@ fn state_of(raw: u32) -> State {
 /// Groups by service name, read once each: a service's configuration doesn't change while it is listed, and opening
 /// three hundred services every few seconds would cost more than the list itself.
 #[derive(Default)]
-pub struct GroupCache(HashMap<String, Option<String>>);
+pub struct GroupCache(HashMap<String, Option<Config>>);
 
 impl GroupCache {
     /// The names in `list` whose group has not been read yet.
@@ -101,9 +144,16 @@ impl GroupCache {
         list.iter().filter(|s| !self.0.contains_key(&s.name)).map(|s| s.name.clone()).collect()
     }
 
-    /// The groups read so far, by service name (None: read, and it has none).
-    pub fn known(&self) -> HashMap<String, Option<String>> {
+    /// The configurations read so far, by service name (None: read, but the service could not be opened).
+    pub fn known(&self) -> HashMap<String, Option<Config>> {
         self.0.clone()
+    }
+
+    /// A start type that was just changed, so the next list shows it without reading the service again.
+    pub fn set_start(&mut self, name: &str, start: StartType) {
+        if let Some(Some(c)) = self.0.get_mut(name) {
+            c.start = start;
+        }
     }
 }
 
@@ -143,13 +193,14 @@ pub fn list(groups: &GroupCache) -> Result<Vec<Service>, ServiceError> {
             let name = unsafe { s.lpServiceName.to_string() }.unwrap_or_default();
             let display = unsafe { s.lpDisplayName.to_string() }.unwrap_or_default();
             let status = &s.ServiceStatusProcess;
-            let group = groups.0.get(&name).cloned().flatten();
+            let cfg = groups.0.get(&name).cloned().flatten();
             out.push(Service {
                 pid: (status.dwProcessId != 0).then_some(status.dwProcessId),
                 state: state_of(status.dwCurrentState.0),
                 name,
                 display,
-                group,
+                group: cfg.as_ref().and_then(|c| c.group.clone()),
+                start: cfg.map(|c| c.start),
             });
         }
         if !more {
@@ -175,7 +226,7 @@ pub fn resolve_groups(groups: &mut GroupCache, names: &[String], alive: &[String
     groups.0.retain(|n, _| alive.contains(n));
 }
 
-fn group_of(scm: &Handle, name: &str) -> Option<String> {
+fn group_of(scm: &Handle, name: &str) -> Option<Config> {
     let svc = open(scm, name, SERVICE_QUERY_CONFIG).ok()?;
     let mut needed = 0u32;
     let _ = unsafe { QueryServiceConfigW(svc.0, None, 0, &mut needed) };
@@ -187,10 +238,27 @@ fn group_of(scm: &Handle, name: &str) -> Option<String> {
     unsafe { QueryServiceConfigW(svc.0, Some(cfg), needed, &mut needed) }.ok()?;
     let cfg = unsafe { &*cfg };
     let path = unsafe { cfg.lpBinaryPathName.to_string() }.unwrap_or_default();
-    svchost_group(&path).or_else(|| {
+    let group = svchost_group(&path).or_else(|| {
         let g = unsafe { cfg.lpLoadOrderGroup.to_string() }.unwrap_or_default();
         (!g.trim().is_empty()).then(|| g.trim().to_string())
-    })
+    });
+    Some(Config { group, start: StartType::from_raw(cfg.dwStartType.0) })
+}
+
+/// Changes when a service starts (Services' "Startup type"). Needs administrator rights for most services: the error
+/// then says so. Nothing else of the service's configuration is touched.
+pub fn set_start_type(name: &str, start: StartType) -> Result<(), ServiceError> {
+    let Some(raw) = start.raw() else {
+        return Err(ServiceError::Other("this start type cannot be set".into()));
+    };
+    let scm = manager(SC_MANAGER_CONNECT)?;
+    let svc = open(&scm, name, SERVICE_CHANGE_CONFIG)?;
+    // SERVICE_NO_CHANGE (u32::MAX) for every field but the start type
+    let keep_type = ENUM_SERVICE_TYPE(u32::MAX);
+    let keep_error = SERVICE_ERROR(u32::MAX);
+    Ok(unsafe {
+        ChangeServiceConfigW(svc.0, keep_type, raw, keep_error, PCWSTR::null(), PCWSTR::null(), None, PCWSTR::null(), PCWSTR::null(), PCWSTR::null(), PCWSTR::null())
+    }?)
 }
 
 /// "netsvcs" from `C:\Windows\system32\svchost.exe -k netsvcs -p`.
@@ -273,6 +341,8 @@ mod tests {
         let log = all.iter().find(|s| s.name.eq_ignore_ascii_case("EventLog")).expect("EventLog");
         assert_eq!(log.state, State::Running);
         assert!(log.pid.is_some() && log.group.is_some(), "{log:?}");
+        // the Event Log starts by itself on every Windows
+        assert_eq!(log.start, Some(StartType::Automatic));
         assert!(all.iter().any(|s| s.state == State::Stopped));
     }
 
@@ -296,5 +366,14 @@ mod tests {
             return; // only meaningful without administrator rights
         }
         assert_eq!(control("EventLog", Action::Stop), Err(ServiceError::AccessDenied));
+    }
+
+    #[test]
+    fn changing_a_system_services_start_type_unelevated_is_refused() {
+        if crate::win::shell::is_elevated() {
+            return; // only meaningful without administrator rights (and it must never change a real service)
+        }
+        // refused before anything is written: the Event Log's start type is untouched
+        assert_eq!(set_start_type("EventLog", StartType::Automatic), Err(ServiceError::AccessDenied));
     }
 }

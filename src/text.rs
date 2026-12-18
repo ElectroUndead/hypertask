@@ -1102,3 +1102,29 @@ pub fn sensor_watts_out(w: &str) -> String {
 pub fn sensor_capacity_of(full: &str, design: &str) -> String {
     fill(t!("{full} of {design} mWh"), &[("full", full), ("design", design)])
 }
+
+// Service start type
+pub fn col_start_type() -> &'static str {
+    t!("Startup type")
+}
+pub fn start_automatic() -> &'static str {
+    t!("Automatic")
+}
+pub fn start_manual() -> &'static str {
+    t!("Manual")
+}
+pub fn start_disabled() -> &'static str {
+    t!("Disabled")
+}
+pub fn start_other() -> &'static str {
+    t!("Boot or system")
+}
+pub fn start_set_automatic() -> &'static str {
+    t!("Startup type: Automatic")
+}
+pub fn start_set_manual() -> &'static str {
+    t!("Startup type: Manual")
+}
+pub fn start_set_disabled() -> &'static str {
+    t!("Startup type: Disabled")
+}

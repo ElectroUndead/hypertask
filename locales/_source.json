@@ -1792,5 +1792,47 @@
   "key": "{full} of {design} mWh",
   "tr": "{full} of {design} mWh",
   "en": "{full} of {design} mWh"
+ },
+ {
+  "id": "599df71e",
+  "key": "Startup type",
+  "tr": "Startup type",
+  "en": "Startup type"
+ },
+ {
+  "id": "616a6784",
+  "key": "Automatic",
+  "tr": "Automatic",
+  "en": "Automatic"
+ },
+ {
+  "id": "f819f303",
+  "key": "Manual",
+  "tr": "Manual",
+  "en": "Manual"
+ },
+ {
+  "id": "7119622b",
+  "key": "Boot or system",
+  "tr": "Boot or system",
+  "en": "Boot or system"
+ },
+ {
+  "id": "a13df853",
+  "key": "Startup type: Automatic",
+  "tr": "Startup type: Automatic",
+  "en": "Startup type: Automatic"
+ },
+ {
+  "id": "9a051062",
+  "key": "Startup type: Manual",
+  "tr": "Startup type: Manual",
+  "en": "Startup type: Manual"
+ },
+ {
+  "id": "22c3912c",
+  "key": "Startup type: Disabled",
+  "tr": "Startup type: Disabled",
+  "en": "Startup type: Disabled"
  }
 ]

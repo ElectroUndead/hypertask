@@ -301,4 +301,11 @@ pub const EN: &[(&str, &str)] = &[
     ("{w} W into the battery", "{w} W into the battery"),
     ("{w} W out of the battery", "{w} W out of the battery"),
     ("{full} of {design} mWh", "{full} of {design} mWh"),
+    ("Startup type", "Startup type"),
+    ("Automatic", "Automatic"),
+    ("Manual", "Manual"),
+    ("Boot or system", "Boot or system"),
+    ("Startup type: Automatic", "Startup type: Automatic"),
+    ("Startup type: Manual", "Startup type: Manual"),
+    ("Startup type: Disabled", "Startup type: Disabled"),
 ];
