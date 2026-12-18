@@ -216,6 +216,8 @@ pub struct ServicesView {
     /// Asks the refresh loop to read now instead of at its next turn.
     retry: UnboundedSender<()>,
     groups: Arc<Mutex<GroupCache>>,
+    /// The names in the last list, for forgetting the groups of services that are gone.
+    alive_names: Vec<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -270,8 +272,8 @@ impl ServicesView {
                 };
                 if let Some(groups) = job {
                     let read = Box::pin(crate::blocking::run("hypertask-services", move || {
-                        let mut g = groups.lock().unwrap_or_else(|e| e.into_inner());
-                        crate::win::services::list(&mut g)
+                        let g = groups.lock().unwrap_or_else(|e| e.into_inner());
+                        crate::win::services::list(&g)
                     }));
                     let answer = match select(read, cx.background_executor().timer(READ_TIMEOUT)).await {
                         Either::Left((answer, _)) => answer,
@@ -285,10 +287,17 @@ impl ServicesView {
                             read.await
                         }
                     };
+                    // the groups of services not seen before are read after the rows are shown, off the window's thread
+                    let mut to_resolve = Vec::new();
                     let alive = this.update(cx, |this, cx| match answer {
                         Some(Ok(list)) => {
                             this.loaded = true;
                             this.error = None;
+                            let groups = this.groups.lock().unwrap_or_else(|e| e.into_inner());
+                            to_resolve = groups.missing(&list);
+                            drop(groups);
+                            let names: Vec<String> = list.iter().map(|s| s.name.clone()).collect();
+                            this.alive_names = names;
                             this.update_table(cx, move |d| d.all = list);
                         }
                         Some(Err(e)) => {
@@ -299,6 +308,32 @@ impl ServicesView {
                     });
                     if alive.is_err() {
                         break;
+                    }
+                    if !to_resolve.is_empty() {
+                        let Ok((groups, alive_names)) = this.update(cx, |this, _| (this.groups.clone(), this.alive_names.clone())) else {
+                            break;
+                        };
+                        let filled = crate::blocking::run("hypertask-service-groups", move || {
+                            let mut g = groups.lock().unwrap_or_else(|e| e.into_inner());
+                            crate::win::services::resolve_groups(&mut g, &to_resolve, &alive_names);
+                            g.known()
+                        })
+                        .await;
+                        if let Some(known) = filled
+                            && this
+                                .update(cx, |this, cx| {
+                                    this.update_table(cx, move |d| {
+                                        for s in &mut d.all {
+                                            if let Some(g) = known.get(&s.name) {
+                                                s.group = g.clone();
+                                            }
+                                        }
+                                    })
+                                })
+                                .is_err()
+                        {
+                            break;
+                        }
                     }
                 }
                 // the next turn comes after a pause, or at once when the page's retry button asks
@@ -330,6 +365,7 @@ impl ServicesView {
             animate: true,
             retry,
             groups: Arc::new(Mutex::new(GroupCache::default())),
+            alive_names: Vec::new(),
             _subs: subs,
         }
     }
@@ -371,6 +407,11 @@ impl ServicesView {
         self.shown = shown;
         if shown && !self.loaded && self.waiting_since.is_none() {
             self.waiting_since = Some(Instant::now());
+        }
+        // read now: the loop sleeps between reads, and opening the tab used to wait out the rest of that pause
+        // (up to three seconds) before the first rows came
+        if shown {
+            let _ = self.retry.unbounded_send(());
         }
         cx.notify();
     }

@@ -95,8 +95,22 @@ fn state_of(raw: u32) -> State {
 #[derive(Default)]
 pub struct GroupCache(HashMap<String, Option<String>>);
 
-/// Every Win32 service. `groups` is kept by the caller between calls.
-pub fn list(groups: &mut GroupCache) -> Result<Vec<Service>, ServiceError> {
+impl GroupCache {
+    /// The names in `list` whose group has not been read yet.
+    pub fn missing(&self, list: &[Service]) -> Vec<String> {
+        list.iter().filter(|s| !self.0.contains_key(&s.name)).map(|s| s.name.clone()).collect()
+    }
+
+    /// The groups read so far, by service name (None: read, and it has none).
+    pub fn known(&self) -> HashMap<String, Option<String>> {
+        self.0.clone()
+    }
+}
+
+/// Every Win32 service, from one EnumServicesStatusEx call. The group column comes from `groups` only: reading a
+/// group opens the service and asks for its configuration, which for 300 services took longer than the list itself,
+/// and the rows must not wait for it. `resolve_groups` fills the cache afterwards.
+pub fn list(groups: &GroupCache) -> Result<Vec<Service>, ServiceError> {
     let scm = manager(SC_MANAGER_CONNECT | SC_MANAGER_ENUMERATE_SERVICE)?;
     let mut buf = vec![0u8; 64 * 1024];
     let mut out = Vec::new();
@@ -129,7 +143,7 @@ pub fn list(groups: &mut GroupCache) -> Result<Vec<Service>, ServiceError> {
             let name = unsafe { s.lpServiceName.to_string() }.unwrap_or_default();
             let display = unsafe { s.lpDisplayName.to_string() }.unwrap_or_default();
             let status = &s.ServiceStatusProcess;
-            let group = groups.0.entry(name.clone()).or_insert_with(|| group_of(&scm, &name)).clone();
+            let group = groups.0.get(&name).cloned().flatten();
             out.push(Service {
                 pid: (status.dwProcessId != 0).then_some(status.dwProcessId),
                 state: state_of(status.dwCurrentState.0),
@@ -146,8 +160,19 @@ pub fn list(groups: &mut GroupCache) -> Result<Vec<Service>, ServiceError> {
             buf.resize(needed as usize, 0);
         }
     }
-    groups.0.retain(|n, _| out.iter().any(|s| &s.name == n));
     Ok(out)
+}
+
+/// Reads the svchost group of each of `names` into the cache, on the caller's (background) thread. Also forgets
+/// the services that are gone, so the cache does not grow.
+pub fn resolve_groups(groups: &mut GroupCache, names: &[String], alive: &[String]) {
+    if let Ok(scm) = manager(SC_MANAGER_CONNECT) {
+        for n in names {
+            groups.0.insert(n.clone(), group_of(&scm, n));
+        }
+    }
+    let alive: std::collections::HashSet<&String> = alive.iter().collect();
+    groups.0.retain(|n, _| alive.contains(n));
 }
 
 fn group_of(scm: &Handle, name: &str) -> Option<String> {
@@ -233,13 +258,36 @@ mod tests {
 
     #[test]
     fn services_are_listed_unelevated() {
-        let all = list(&mut GroupCache::default()).unwrap();
+        let mut cache = GroupCache::default();
+        let all = list(&cache).unwrap();
         assert!(all.len() > 50, "{}", all.len());
+        // the rows come first, without groups; the groups are read afterwards
+        assert!(all.iter().all(|s| s.group.is_none()));
+        let missing = cache.missing(&all);
+        assert_eq!(missing.len(), all.len());
+        let names: Vec<String> = all.iter().map(|s| s.name.clone()).collect();
+        resolve_groups(&mut cache, &missing, &names);
+        assert!(cache.missing(&all).is_empty());
+        let all = list(&cache).unwrap();
         // the Windows Event Log runs on every Windows, in its own svchost group
         let log = all.iter().find(|s| s.name.eq_ignore_ascii_case("EventLog")).expect("EventLog");
         assert_eq!(log.state, State::Running);
         assert!(log.pid.is_some() && log.group.is_some(), "{log:?}");
         assert!(all.iter().any(|s| s.state == State::Stopped));
+    }
+
+    /// Prints what the page waits for (run with --nocapture): the rows alone, then the groups after them.
+    #[test]
+    fn the_rows_do_not_wait_for_the_groups() {
+        let mut cache = GroupCache::default();
+        let t = Instant::now();
+        let all = list(&cache).unwrap();
+        let rows = t.elapsed();
+        let t = Instant::now();
+        let names: Vec<String> = all.iter().map(|s| s.name.clone()).collect();
+        let missing = cache.missing(&all);
+        resolve_groups(&mut cache, &missing, &names);
+        eprintln!("MEASURE rows {} in {rows:?}, groups after {:?}", all.len(), t.elapsed());
     }
 
     #[test]
