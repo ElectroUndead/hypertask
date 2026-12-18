@@ -12,7 +12,7 @@ use rf_startup::collect::{
 };
 use rf_startup::command::{Environment, Files};
 use rf_startup::model::{Hive, RegData, RegValue, Source, SourceKind, StartupEntry, View};
-use windows::Win32::Foundation::{ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
+use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
 use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLongPathNameW};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, IPersistFile, STGM_READ,
@@ -358,11 +358,13 @@ pub fn can_switch(entry: &StartupEntry) -> bool {
     entry.source.approval_subkey().is_some()
 }
 
-/// Switches an entry on or off the way Task Manager does: one binary value named after the entry under the user's
-/// `StartupApproved` key. The entry itself is untouched, so the change is undone by writing the other value. Needs no
-/// administrator rights: the choice is per user even for a machine-wide entry.
+/// Switches an entry on or off the way Task Manager does: one binary value named after the entry under the
+/// `StartupApproved` key of the entry's own hive. The entry itself is untouched, so the change is undone by writing the
+/// other value. A machine-wide entry's switch is in `HKLM`, as on this machine Windows keeps every such record there and
+/// none in `HKCU` (checked 2026-12-18): a per-user record for it might be ignored by Explorer, leaving an entry shown as
+/// off that still starts. So it needs administrator rights, and without them the change is refused and says so.
 pub fn set_enabled(entry: &StartupEntry, enabled: bool) -> Result<(), String> {
-    let Some(key) = entry.source.user_approval_key() else {
+    let Some((hive, key)) = entry.source.approval_key() else {
         return Err("This entry has no on/off switch".into());
     };
     if entry.source.kind() == SourceKind::RunOnce {
@@ -374,10 +376,10 @@ pub fn set_enabled(entry: &StartupEntry, enabled: bool) -> Result<(), String> {
         (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime)
     };
     let bytes = rf_startup::approved::encode(enabled, now);
-    write_binary(&key, &entry.name, &bytes)
+    write_binary(root_of(hive), &key, &entry.name, &bytes)
 }
 
-fn write_binary(key: &str, name: &str, bytes: &[u8]) -> Result<(), String> {
+fn write_binary(root: HKEY, key: &str, name: &str, bytes: &[u8]) -> Result<(), String> {
     let sub = wide(key);
     let value = wide(name);
     let mut h = HKEY::default();
@@ -385,7 +387,7 @@ fn write_binary(key: &str, name: &str, bytes: &[u8]) -> Result<(), String> {
     // SAFETY: the strings are NUL-terminated and outlive the calls; the key is closed below.
     unsafe {
         let r = RegCreateKeyExW(
-            HKEY_CURRENT_USER,
+            root,
             PCWSTR(sub.as_ptr()),
             None,
             PCWSTR::null(),
@@ -395,6 +397,9 @@ fn write_binary(key: &str, name: &str, bytes: &[u8]) -> Result<(), String> {
             &mut h,
             Some(&mut disposition),
         );
+        if r == ERROR_ACCESS_DENIED {
+            return Err("Changing a startup entry for every user needs administrator rights".into());
+        }
         if r != ERROR_SUCCESS {
             return Err(windows::core::Error::from(r.to_hresult()).message());
         }
