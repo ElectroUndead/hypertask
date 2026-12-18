@@ -51,15 +51,17 @@ pub enum Page {
     Performance,
     Startup,
     Services,
+    Connections,
     Sensors,
 }
 
 impl Page {
-    pub const ALL: [Page; 5] = [
+    pub const ALL: [Page; 6] = [
         Page::Processes,
         Page::Performance,
         Page::Startup,
         Page::Services,
+        Page::Connections,
         Page::Sensors,
     ];
 
@@ -69,6 +71,7 @@ impl Page {
             Page::Performance => text::tab_performance(),
             Page::Startup => text::tab_startup(),
             Page::Services => text::tab_services(),
+            Page::Connections => text::tab_connections(),
             Page::Sensors => text::tab_sensors(),
         }
     }
@@ -79,6 +82,7 @@ impl Page {
             Page::Performance => "page-performance",
             Page::Startup => "page-startup",
             Page::Services => "page-services",
+            Page::Connections => "page-connections",
             Page::Sensors => "page-sensors",
         }
     }
@@ -90,6 +94,7 @@ impl Page {
             Page::Performance => "icons/gauge.svg",
             Page::Startup => "icons/rocket.svg",
             Page::Services => "icons/server-cog.svg",
+            Page::Connections => "icons/network.svg",
             Page::Sensors => "icons/thermometer-sun.svg",
         }
     }
@@ -101,6 +106,7 @@ impl Page {
             Page::Performance => "performance",
             Page::Startup => "startup",
             Page::Services => "services",
+            Page::Connections => "connections",
             Page::Sensors => "sensors",
         }
     }
@@ -176,6 +182,7 @@ pub struct TaskManager {
     services: Entity<crate::services::ServicesView>,
     startup: Entity<crate::startup::StartupView>,
     sensors: Entity<crate::sensors::SensorsView>,
+    connections: Entity<crate::connections::ConnectionsView>,
     last: Option<Arc<Snapshot>>,
     elevated: bool,
     look: Look,
@@ -298,6 +305,9 @@ impl TaskManager {
         let startup = cx.new(|cx| crate::startup::StartupView::new(window, cx));
         startup.update(cx, |s, cx| s.set_look(&look, cx));
         startup.update(cx, |s, cx| s.set_shown(page == Page::Startup, cx));
+        let connections = cx.new(|cx| crate::connections::ConnectionsView::new(window, cx));
+        connections.update(cx, |s, cx| s.set_look(&look, cx));
+        connections.update(cx, |s, cx| s.set_shown(page == Page::Connections, cx));
         let sensors = cx.new(crate::sensors::SensorsView::new);
         sensors.update(cx, |s, cx| s.set_look(&look, cx));
         sensors.update(cx, |s, cx| s.set_shown(page == Page::Sensors, cx));
@@ -460,6 +470,7 @@ impl TaskManager {
             services,
             startup,
             sensors,
+            connections,
             last: None,
             elevated,
             look,
@@ -563,6 +574,7 @@ impl TaskManager {
             self.services.update(cx, |s, cx| s.set_look(&next, cx));
             self.startup.update(cx, |s, cx| s.set_look(&next, cx));
             self.sensors.update(cx, |s, cx| s.set_look(&next, cx));
+            self.connections.update(cx, |s, cx| s.set_look(&next, cx));
             cx.notify();
         }
     }
@@ -583,6 +595,7 @@ impl TaskManager {
         self.services.update(cx, |s, cx| s.set_shown(page == Page::Services, cx));
         self.startup.update(cx, |s, cx| s.set_shown(page == Page::Startup, cx));
         self.sensors.update(cx, |s, cx| s.set_shown(page == Page::Sensors, cx));
+        self.connections.update(cx, |s, cx| s.set_shown(page == Page::Connections, cx));
         self.focus_page(window, cx);
         self.schedule_save(cx);
         cx.notify();
@@ -595,6 +608,7 @@ impl TaskManager {
             // Esc closes the open panel: the page needs the keyboard focus for that
             Page::Performance => window.focus(&self.perf_focus, cx),
             Page::Sensors => {}
+            Page::Connections => self.connections.update(cx, |s, cx| s.focus_table(window, cx)),
             Page::Startup => self.startup.update(cx, |s, cx| s.focus_table(window, cx)),
         }
     }
@@ -606,6 +620,7 @@ impl TaskManager {
             Page::Services => self.services.update(cx, |s, cx| s.focus_search(window, cx)),
             Page::Startup => self.startup.update(cx, |s, cx| s.focus_search(window, cx)),
             Page::Performance | Page::Sensors => {}
+            Page::Connections => self.connections.update(cx, |s, cx| s.focus_search(window, cx)),
         }
     }
 
@@ -1154,6 +1169,7 @@ impl Render for TaskManager {
         self.processes.update(cx, |p, cx| p.set_motion(motion, cx));
         self.services.update(cx, |s, _| s.set_motion(motion));
         self.startup.update(cx, |s, _| s.set_motion(motion));
+        self.connections.update(cx, |s, _| s.set_motion(motion));
         let drawing = Drawing {
             slide: if mode == ChartMode::Off { 0.0 } else { self.flow.slide_at(now) },
             snap: mode == ChartMode::PowerSaving,
@@ -1217,6 +1233,7 @@ impl Render for TaskManager {
             }
             Page::Services => self.services.clone().cached(StyleRefinement::default().size_full()).into_any_element(),
             Page::Startup => self.startup.clone().cached(StyleRefinement::default().size_full()).into_any_element(),
+            Page::Connections => self.connections.clone().cached(StyleRefinement::default().size_full()).into_any_element(),
             Page::Sensors => {
                 let mhz = self.last.as_deref().and_then(|s| s.devices.cpu_mhz);
                 self.sensors.update(cx, |s, cx| s.set_cpu_mhz(mhz, cx));

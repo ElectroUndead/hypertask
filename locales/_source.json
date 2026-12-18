@@ -1834,5 +1834,131 @@
   "key": "Startup type: Disabled",
   "tr": "Startup type: Disabled",
   "en": "Startup type: Disabled"
+ },
+ {
+  "id": "25db363e",
+  "key": "Connections",
+  "tr": "Connections",
+  "en": "Connections"
+ },
+ {
+  "id": "4a57ebd5",
+  "key": "Protocol",
+  "tr": "Protocol",
+  "en": "Protocol"
+ },
+ {
+  "id": "eef3b348",
+  "key": "Local address",
+  "tr": "Local address",
+  "en": "Local address"
+ },
+ {
+  "id": "5e23cdf7",
+  "key": "Remote address",
+  "tr": "Remote address",
+  "en": "Remote address"
+ },
+ {
+  "id": "400420d8",
+  "key": "Search connections",
+  "tr": "Search connections",
+  "en": "Search connections"
+ },
+ {
+  "id": "1dd4ab8a",
+  "key": "Listening",
+  "tr": "Listening",
+  "en": "Listening"
+ },
+ {
+  "id": "bd796d2d",
+  "key": "Established",
+  "tr": "Established",
+  "en": "Established"
+ },
+ {
+  "id": "97a6f30d",
+  "key": "Time wait",
+  "tr": "Time wait",
+  "en": "Time wait"
+ },
+ {
+  "id": "7054e2d4",
+  "key": "Close wait",
+  "tr": "Close wait",
+  "en": "Close wait"
+ },
+ {
+  "id": "411fce01",
+  "key": "Syn sent",
+  "tr": "Syn sent",
+  "en": "Syn sent"
+ },
+ {
+  "id": "a4c19c28",
+  "key": "Syn received",
+  "tr": "Syn received",
+  "en": "Syn received"
+ },
+ {
+  "id": "07bd21b8",
+  "key": "Fin wait 1",
+  "tr": "Fin wait 1",
+  "en": "Fin wait 1"
+ },
+ {
+  "id": "0abd2671",
+  "key": "Fin wait 2",
+  "tr": "Fin wait 2",
+  "en": "Fin wait 2"
+ },
+ {
+  "id": "663bdde4",
+  "key": "Closing",
+  "tr": "Closing",
+  "en": "Closing"
+ },
+ {
+  "id": "870f7df4",
+  "key": "Last ack",
+  "tr": "Last ack",
+  "en": "Last ack"
+ },
+ {
+  "id": "3201cae5",
+  "key": "Closed",
+  "tr": "Closed",
+  "en": "Closed"
+ },
+ {
+  "id": "0d5fa83f",
+  "key": "Delete TCB",
+  "tr": "Delete TCB",
+  "en": "Delete TCB"
+ },
+ {
+  "id": "bfcad864",
+  "key": "The connection list is slow to answer",
+  "tr": "The connection list is slow to answer",
+  "en": "The connection list is slow to answer"
+ },
+ {
+  "id": "0e1a524b",
+  "key": "No connections found",
+  "tr": "No connections found",
+  "en": "No connections found"
+ },
+ {
+  "id": "b293e14f",
+  "key": "Could not read the connections: {why}",
+  "tr": "Could not read the connections: {why}",
+  "en": "Could not read the connections: {why}"
+ },
+ {
+  "id": "4bcf1e83",
+  "key": "No connections match “{query}”",
+  "tr": "No connections match “{query}”",
+  "en": "No connections match “{query}”"
  }
 ]

@@ -8,6 +8,7 @@ mod args;
 mod blocking;
 mod chart;
 mod collector;
+mod connections;
 mod empty;
 mod elevate;
 mod format;
@@ -75,6 +76,7 @@ fn main() {
             procs::view::bind_keys(cx);
             services::bind_keys(cx);
             startup::bind_keys(cx);
+            connections::bind_keys(cx);
             perf::bind_keys(cx);
             // after the kit's own bindings: inside the palette's field its keys win the tie
             palette::bind_keys(cx);

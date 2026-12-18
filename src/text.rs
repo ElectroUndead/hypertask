@@ -1128,3 +1128,68 @@ pub fn start_set_manual() -> &'static str {
 pub fn start_set_disabled() -> &'static str {
     t!("Startup type: Disabled")
 }
+
+// Connections
+pub fn tab_connections() -> &'static str {
+    t!("Connections")
+}
+pub fn col_protocol() -> &'static str {
+    t!("Protocol")
+}
+pub fn col_local_address() -> &'static str {
+    t!("Local address")
+}
+pub fn col_remote_address() -> &'static str {
+    t!("Remote address")
+}
+pub fn search_connections() -> &'static str {
+    t!("Search connections")
+}
+pub fn conn_listening() -> &'static str {
+    t!("Listening")
+}
+pub fn conn_established() -> &'static str {
+    t!("Established")
+}
+pub fn conn_time_wait() -> &'static str {
+    t!("Time wait")
+}
+pub fn conn_close_wait() -> &'static str {
+    t!("Close wait")
+}
+pub fn conn_syn_sent() -> &'static str {
+    t!("Syn sent")
+}
+pub fn conn_syn_received() -> &'static str {
+    t!("Syn received")
+}
+pub fn conn_fin_wait_1() -> &'static str {
+    t!("Fin wait 1")
+}
+pub fn conn_fin_wait_2() -> &'static str {
+    t!("Fin wait 2")
+}
+pub fn conn_closing() -> &'static str {
+    t!("Closing")
+}
+pub fn conn_last_ack() -> &'static str {
+    t!("Last ack")
+}
+pub fn conn_closed() -> &'static str {
+    t!("Closed")
+}
+pub fn conn_delete_tcb() -> &'static str {
+    t!("Delete TCB")
+}
+pub fn connections_slow() -> &'static str {
+    t!("The connection list is slow to answer")
+}
+pub fn no_connections() -> &'static str {
+    t!("No connections found")
+}
+pub fn connections_unreadable(why: &str) -> String {
+    fill(t!("Could not read the connections: {why}"), &[("why", why)])
+}
+pub fn no_connections_match(query: &str) -> String {
+    fill(t!("No connections match “{query}”"), &[("query", query)])
+}
