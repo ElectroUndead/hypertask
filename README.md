@@ -353,4 +353,5 @@ Want to send a change? [CONTRIBUTING.md](CONTRIBUTING.md) says what makes a pull
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The built-in interface font Inal Sans is [Cal Sans UI](https://github.com/calcom/sans-ui) by Mark
+Davis, renamed and hinted, under the SIL Open Font License 1.1 (`assets/fonts`).

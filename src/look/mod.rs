@@ -44,6 +44,10 @@ pub fn apply_font(rf: &rf_settings::RfLook, window: &mut Window, cx: &mut App) {
     });
     let rem = rf.rem();
     let font = rf.ui_font(*SEGOE_VARIABLE);
+    // rustyfiles' built-in Inal Sans: the same files are in HyperTask's exe, loaded only when it is the chosen font
+    if font.as_deref().is_some_and(|f| f.trim().eq_ignore_ascii_case(INAL_SANS)) {
+        register_inal_sans(cx);
+    }
     Theme::update(cx, |t| {
         if let Some(f) = font {
             t.font_family = f.into();
@@ -51,4 +55,26 @@ pub fn apply_font(rf: &rf_settings::RfLook, window: &mut Window, cx: &mut App) {
         t.font_size = gpui_kit::px(rem);
     });
     window.set_rem_size(gpui_kit::px(rem));
+}
+
+/// The family rustyfiles' built-in interface font goes by (Cal Sans UI, renamed and hinted; assets/fonts).
+const INAL_SANS: &str = "Inal Sans";
+
+fn register_inal_sans(cx: &mut App) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if DONE.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    static FONTS: &[&[u8]] = &[
+        include_bytes!("../../assets/fonts/InalSans-Regular.ttf"),
+        include_bytes!("../../assets/fonts/InalSans-Medium.ttf"),
+        include_bytes!("../../assets/fonts/InalSans-SemiBold.ttf"),
+        include_bytes!("../../assets/fonts/InalSans-Bold.ttf"),
+    ];
+    let fonts = FONTS.iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect();
+    if let Err(e) = cx.text_system().add_fonts(fonts) {
+        log::warn!("could not load the built-in font Inal Sans: {e:#}");
+        DONE.store(false, Ordering::Relaxed);
+    }
 }
