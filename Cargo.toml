@@ -9,6 +9,8 @@ description = "A task manager for Windows whose window never hangs: a rustyfiles
 [dependencies]
 # The GPUI kit rustyfiles uses, on the official GPUI: every gpui crate is rustyfiles' fork, rf-gpui (patched below).
 gpui-kit = "1.0.0"
+# the window's own handle, for HyperGlass
+raw-window-handle = "0.6"
 # the same image crate GPUI uses: RenderImage frames for exe icons
 image = { version = "0.25", default-features = false }
 futures = "0.3"
@@ -30,6 +32,8 @@ env_logger = "0.11"
 embed-resource = "3"
 
 [target.'cfg(windows)'.dependencies]
+# HyperGlass: rustyfiles' live glass engine (no GPUI in it), at the rev inalterm uses
+rf-glass = { git = "https://github.com/gelenmedya/rustyfiles", rev = "8a204b70a1d3a845d0e3fca29ae59ea169e86f4e" }
 windows = { version = "0.62", features = [
     "Wdk_Graphics_Direct3D",
     "Wdk_System_SystemInformation",

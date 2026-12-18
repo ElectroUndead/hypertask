@@ -11,7 +11,7 @@ pub mod watch;
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::{App, Window, WindowAppearance};
 
-pub use resolve::{Look, Sources, resolve};
+pub use resolve::{Look, Sources, over_glass, resolve};
 
 pub fn is_dark(appearance: WindowAppearance) -> bool {
     matches!(

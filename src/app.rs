@@ -214,6 +214,13 @@ pub struct TaskManager {
     /// rustyfiles' font, text size and Explorer-font switch as last put on the window: a change of them alone (the
     /// colours the same) puts them on again.
     applied_font: Option<(Option<String>, u16, bool)>,
+    /// HyperGlass behind the window (rustyfiles' backdrop "glass"), as inalterm and rustyfiles run it: Mica while the
+    /// engine starts, transparent with thin washes once it draws, Mica for good if it fails.
+    glass: crate::glass::Glass,
+    glass_shown: bool,
+    /// What the glass was last set up for (wanted, the material under it), and the look last handed to the engine.
+    glass_key: Option<(bool, WindowBackgroundAppearance)>,
+    glass_look: Option<([u8; 5], bool)>,
     rail_width: Motion,
     rail_pill: Motion,
     rail_turn: Motion,
@@ -497,6 +504,10 @@ impl TaskManager {
             strip_clock: Clock::new(),
             ui_clock: Clock::new(),
             applied_font: None,
+            glass: crate::glass::Glass::default(),
+            glass_shown: false,
+            glass_key: None,
+            glass_look: None,
             rail_width: Motion::at(springs::SMOOTH, if saved.rail_collapsed { rail::COLLAPSED } else { rail::EXPANDED }),
             rail_pill: Motion::at(springs::SNAPPY, rail::pill_top(page_index(page))),
             rail_turn: Motion::at(springs::BOUNCY, if saved.rail_collapsed { 1. } else { 0. }),
@@ -579,7 +590,9 @@ impl TaskManager {
     }
 
     fn refresh_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let next = look::resolve(&self.sources, look::is_dark(window.appearance()));
+        let base = look::resolve(&self.sources, look::is_dark(window.appearance()));
+        let black = self.sources.rf.theme == ThemePref::Black;
+        let next = if self.glass_shown && base.glass { look::over_glass(base, self.sources.rf.hg[4], black) } else { base };
         let font = (self.sources.rf.font.clone(), self.sources.rf.text_percent, self.sources.rf.explorer_font);
         if next != self.look || self.applied_font.as_ref() != Some(&font) {
             self.look = next;
@@ -592,6 +605,87 @@ impl TaskManager {
             self.connections.update(cx, |s, cx| s.set_look(&next, cx));
             cx.notify();
         }
+        self.sync_glass(base, window, cx);
+    }
+
+    /// Starts or stops HyperGlass as rustyfiles' backdrop asks, and hands the engine rustyfiles' HyperGlass look.
+    fn sync_glass(&mut self, base: Look, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::glass::Glass;
+        let want = base.glass && Glass::AVAILABLE;
+        let look_now = (self.sources.rf.hg, self.sources.rf.hg_freeze_behind);
+        if want && self.glass_look != Some(look_now) {
+            // the glass looks as it does in rustyfiles (its Settings › HyperGlass), the same values
+            self.glass_look = Some(look_now);
+            Glass::set_look(look_now.0, look_now.1);
+        }
+        let key = (want, base.material);
+        if self.glass_key != Some(key) {
+            if self.glass_key.is_some_and(|(g, _)| g != want) {
+                // the user chose again: an earlier failure is old news
+                self.glass.clear_failure();
+            }
+            self.glass_key = Some(key);
+            if self.glass.is_on() {
+                self.glass.stop();
+                self.set_glass_shown(false, window, cx);
+            }
+            if want && self.glass.failure().is_none() {
+                self.start_glass(base.palette.dark, window, cx);
+            }
+        }
+        self.glass.set_dark(base.palette.dark);
+    }
+
+    fn set_glass_shown(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.glass_shown == shown {
+            return;
+        }
+        self.glass_shown = shown;
+        if !shown {
+            // "Transparent" turns on an accent policy the Mica calls don't turn off: clear it first
+            window.set_background_appearance(WindowBackgroundAppearance::Opaque);
+        }
+        // the washes and the material change with it
+        self.applied_font = None;
+        self.refresh_look(window, cx);
+    }
+
+    fn start_glass(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::glass::Poll;
+        if !self.glass.start(hwnd_of(window), dark) {
+            log::warn!("HyperGlass did not start: {}", self.glass.failure().unwrap_or_default());
+            return;
+        }
+        // The engine reports from its own thread: ask every 50 ms until it has drawn, then every 500 ms so a glass
+        // lost later (a removed graphics device) is noticed quickly.
+        let generation = self.glass.generation();
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let Ok(shown) = this.update(cx, |t, _| t.glass.shown()) else { break };
+                let ms = if shown { 500 } else { 50 };
+                cx.background_executor().timer(Duration::from_millis(ms)).await;
+                let Ok(go_on) = this.update_in(cx, |t, window, cx| match t.glass.poll(generation) {
+                    Poll::Stop => false,
+                    Poll::Starting => true,
+                    Poll::Running { first } => {
+                        if first {
+                            t.set_glass_shown(true, window, cx);
+                        }
+                        true
+                    }
+                    Poll::Failed => {
+                        t.set_glass_shown(false, window, cx);
+                        false
+                    }
+                }) else {
+                    break;
+                };
+                if !go_on {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Shows a page and gives it the keyboard, so its own keys (Delete, Esc, the arrows) act from the first press.
@@ -1399,6 +1493,15 @@ fn logo() -> Arc<RenderImage> {
 /// Where `page` stands in the rail, counted from 0.
 fn page_index(page: Page) -> usize {
     Page::ALL.iter().position(|p| *p == page).unwrap_or(0)
+}
+
+/// The window's HWND (0 elsewhere or without one), for HyperGlass.
+fn hwnd_of(window: &Window) -> isize {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
+        _ => 0,
+    }
 }
 
 #[cfg(test)]

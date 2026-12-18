@@ -1,9 +1,9 @@
 //! Everything that decides the look, put together the way rustyfiles' `Palette::for_window` does it.
 
-use gpui_kit::WindowBackgroundAppearance;
+use gpui_kit::{Hsla, WindowBackgroundAppearance};
 
 use super::accent::{AccentShades, from_color};
-use super::palette::{MetricColors, Palette, hex, metric_colors};
+use super::palette::{MetricColors, Palette, hex, hexa, metric_colors};
 use super::rf_settings::{Backdrop, RfLook, ThemePref};
 use super::theme_folder::{ThemeColors, apply_theme};
 
@@ -22,6 +22,39 @@ pub struct Look {
     pub palette: Palette,
     pub material: WindowBackgroundAppearance,
     pub metrics: MetricColors,
+    /// rustyfiles' backdrop is HyperGlass and the window may be see-through: the glass is started (`crate::glass`).
+    /// `material` stays Mica, which shows while the glass starts and for good if it fails.
+    pub glass: bool,
+}
+
+/// rustyfiles' surface wash over HyperGlass (`theme::glass_washes` there, and inal-ui's): the window and content alphas for
+/// a surface value 0-100. 50 is dark 0.18 / 0.22, light 0.20 / 0.35; 0 no veil; 100 the strength made for Mica.
+pub fn glass_washes(dark: bool, surface: u8) -> (f32, f32) {
+    let ((w50, c50), (w100, c100)) = if dark { ((0.18, 0.22), (0.40, 0.45)) } else { ((0.20, 0.35), (0.30, 0.50)) };
+    let v = f32::from(surface.min(100));
+    let lerp = |a: f32, b: f32, t: f32| a * (1.0 - t) + b * t;
+    if v <= 50.0 {
+        let t = v / 50.0;
+        (lerp(0.0, w50, t), lerp(0.0, c50, t))
+    } else {
+        let t = (v - 50.0) / 50.0;
+        (lerp(w50, w100, t), lerp(c50, c100, t))
+    }
+}
+
+/// The look while HyperGlass runs behind the window: the washes are the veil at rustyfiles' strength (Black takes a
+/// deeper veil of black), the side and title bars clear, bars that hold text kept readable, and the window transparent.
+pub fn over_glass(mut look: Look, surface: u8, black: bool) -> Look {
+    let p = &mut look.palette;
+    let (w, c) = glass_washes(p.dark, surface);
+    let (w, c) = if black { ((w * 2.4).min(0.92), (c * 1.8).min(0.92)) } else { (w, c) };
+    p.window_bg.a = w;
+    p.content_bg.a = c;
+    p.sidebar_bg.a = 0.0;
+    p.titlebar_bg.a = 0.0;
+    p.bar_bg = Hsla { a: 0.40 + 0.30 * f32::from(surface.min(100)) / 100.0, ..p.card_bg };
+    look.material = WindowBackgroundAppearance::Transparent;
+    look
 }
 
 /// `system_dark`: Windows is in dark mode (used when rustyfiles leaves the choice to the system).
@@ -36,10 +69,15 @@ pub fn resolve(s: &Sources, system_dark: bool) -> Look {
         ThemePref::System if system_dark => Palette::dark(accent),
         ThemePref::System => Palette::light(accent),
     };
-    let opaque = black || s.rf.backdrop == Backdrop::Solid || !s.mica_supported;
+    // Black is see-through too, as in rustyfiles: a deep black veil over the backdrop instead of a wall
+    let opaque = s.rf.backdrop == Backdrop::Solid || !s.mica_supported;
     if opaque && !black {
         // Windows 11's plain window colour, as rustyfiles' "Solid" material
         p.window_bg = if p.dark { hex(0x202020) } else { hex(0xF3F3F3) };
+    }
+    if black && !opaque {
+        p.window_bg = hexa(0x000000, 0.62);
+        p.content_bg = hexa(0x000000, 0.55);
     }
     apply_theme(&mut p, &s.theme);
     let material = if opaque {
@@ -59,6 +97,7 @@ pub fn resolve(s: &Sources, system_dark: bool) -> Look {
         palette: p,
         material,
         metrics: metric_colors(p.dark),
+        glass: !opaque && s.rf.backdrop == Backdrop::Glass && std::env::var_os("RUSTYFILES_NO_BACKDROP").is_none(),
     }
 }
 
@@ -95,16 +134,27 @@ mod tests {
     }
 
     #[test]
-    fn black_is_opaque_whatever_the_backdrop() {
-        let l = resolve(
-            &with(RfLook {
-                theme: ThemePref::Black,
-                ..Default::default()
-            }),
-            false,
-        );
-        assert_eq!(l.material, WindowBackgroundAppearance::Opaque);
-        assert_eq!(l.palette.window_bg, hex(0x000000));
+    fn black_is_a_deep_veil_unless_the_backdrop_is_solid() {
+        let black = |backdrop| resolve(&with(RfLook { theme: ThemePref::Black, backdrop, ..Default::default() }), false);
+        let l = black(Backdrop::Mica);
+        assert_eq!(l.material, WindowBackgroundAppearance::MicaBackdrop);
+        assert_eq!(l.palette.window_bg, hexa(0x000000, 0.62));
+        let solid = black(Backdrop::Solid);
+        assert_eq!(solid.material, WindowBackgroundAppearance::Opaque);
+        assert_eq!(solid.palette.window_bg, hex(0x000000));
+    }
+
+    #[test]
+    fn glass_starts_on_mica_and_washes_thin_once_shown() {
+        let l = resolve(&with(RfLook { backdrop: Backdrop::Glass, ..Default::default() }), true);
+        assert!(l.glass);
+        assert_eq!(l.material, WindowBackgroundAppearance::MicaBackdrop);
+        let g = over_glass(l, 50, false);
+        assert_eq!(g.material, WindowBackgroundAppearance::Transparent);
+        assert!((g.palette.window_bg.a - 0.18).abs() < 1e-6);
+        assert_eq!(g.palette.sidebar_bg.a, 0.0);
+        // a solid backdrop never starts the glass
+        assert!(!resolve(&with(RfLook { backdrop: Backdrop::Solid, ..Default::default() }), true).glass);
     }
 
     #[test]

@@ -57,7 +57,7 @@ pub enum Backdrop {
     Glass,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RfLook {
     pub theme: ThemePref,
     /// The user's own accent as 0xRRGGBB; `None` means Windows' accent.
@@ -71,6 +71,30 @@ pub struct RfLook {
     pub text_percent: u16,
     /// rustyfiles writes in classic Segoe UI: its File Explorer look with Explorer's own measures.
     pub explorer_font: bool,
+    /// rustyfiles' HyperGlass look, 0-100 each: frost, tint, refraction, saturation, surface wash (its Settings ›
+    /// HyperGlass), and whether a glass behind other windows may rest.
+    pub hg: [u8; 5],
+    pub hg_freeze_behind: bool,
+}
+
+/// rustyfiles' own HyperGlass defaults, for keys its settings file doesn't have.
+pub const HG_DEFAULT: [u8; 5] = [52, 50, 67, 62, 50];
+
+impl Default for RfLook {
+    fn default() -> Self {
+        Self {
+            theme: ThemePref::default(),
+            accent: None,
+            backdrop: Backdrop::default(),
+            theme_folder: None,
+            animations: Animations::default(),
+            font: None,
+            text_percent: 0,
+            explorer_font: false,
+            hg: HG_DEFAULT,
+            hg_freeze_behind: false,
+        }
+    }
 }
 
 impl RfLook {
@@ -112,7 +136,15 @@ pub fn parse_settings(text: &str) -> Result<RfLook, String> {
         _ => Animations::System,
     };
     let bool_of = |key: &str| table.get(key).and_then(|v| v.as_bool()).unwrap_or(false);
+    let mut hg = HG_DEFAULT;
+    for (slot, key) in hg.iter_mut().zip(["hg_frost", "hg_tint", "hg_refraction", "hg_saturation", "hg_surface"]) {
+        if let Some(v) = table.get(key).and_then(|v| v.as_integer()) {
+            *slot = v.clamp(0, 100) as u8;
+        }
+    }
     Ok(RfLook {
+        hg,
+        hg_freeze_behind: bool_of("hg_freeze_behind"),
         font: str_of("font").filter(|s| !s.is_empty()).map(String::from),
         text_percent: table
             .get("text_percent")
@@ -171,8 +203,13 @@ mod tests {
                 font: None,
                 text_percent: 0,
                 explorer_font: false,
+                hg: HG_DEFAULT,
+                hg_freeze_behind: false,
             }
         );
+        let hg = parse_settings("hg_frost = 37\nhg_surface = 148\nhg_tint = \"x\"\nhg_freeze_behind = true").unwrap();
+        assert_eq!(hg.hg, [37, 50, 67, 62, 100]);
+        assert!(hg.hg_freeze_behind);
         assert_eq!(parse_settings("animations = \"on\"").unwrap().animations, Animations::On);
         assert_eq!(parse_settings("animations = \"off\"").unwrap().animations, Animations::Off);
     }

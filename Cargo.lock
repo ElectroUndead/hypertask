@@ -1069,6 +1069,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossbeam-channel"
+version = "0.5.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "98b0cc327b5bc766e7fda9c9260cc0fa81b43a8e240440422dff70788e3f9ef1"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "crossbeam-deque"
 version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3224,6 +3233,8 @@ dependencies = [
  "gpui-kit",
  "image",
  "log",
+ "raw-window-handle",
+ "rf-glass",
  "rf-startup",
  "serde",
  "serde_json",
@@ -5561,6 +5572,18 @@ dependencies = [
  "tiny-skia",
  "usvg 0.51.0",
  "zune-jpeg",
+]
+
+[[package]]
+name = "rf-glass"
+version = "1.2.1"
+source = "git+https://github.com/gelenmedya/rustyfiles?rev=8a204b70a1d3a845d0e3fca29ae59ea169e86f4e#8a204b70a1d3a845d0e3fca29ae59ea169e86f4e"
+dependencies = [
+ "crossbeam-channel",
+ "log",
+ "windows",
+ "windows-collections",
+ "windows-core",
 ]
 
 [[package]]
