@@ -118,7 +118,8 @@ fn section(p: &Palette, title: &'static str, rows: Vec<Div>) -> Div {
         .gap_1()
         .p_3()
         .rounded_lg()
-        .bg(p.card_bg)
+        // a light wash, as the Performance panels: the glass or Mica shows through
+        .bg(p.tile_bg)
         .child(div().pb_1().text_color(p.text).font_weight(FontWeight::SEMIBOLD).child(title))
         .children(rows)
 }

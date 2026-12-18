@@ -382,7 +382,8 @@ fn panel(p: Panel, expanded: bool, s: &PerfState, look: &Look, cx: &mut Context<
         .gap_2()
         .p_3()
         .rounded_lg()
-        .bg(pal.card_bg)
+        // a card on the page is a light wash, as Fluent's cards on Mica: the glass or Mica shows through it
+        .bg(pal.tile_bg)
         .border_1()
         .border_color(if expanded {
             pal.selection_border

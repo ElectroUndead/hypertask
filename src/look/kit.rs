@@ -26,6 +26,9 @@ pub fn apply_to_kit(look: &Look, colors: &mut ThemeColor) {
     colors.list_active = p.selection;
     colors.table_active = p.selection;
     colors.selection = p.selection;
+    // the tables have no ground of their own: the page's shows through, and with it Mica or HyperGlass
+    colors.table = gpui_kit::transparent_black();
+    colors.list = gpui_kit::transparent_black();
     colors.table_head = p.content_bg;
     colors.table_even = p.stripe();
     colors.title_bar = p.titlebar_bg;

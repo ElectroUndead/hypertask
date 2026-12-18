@@ -578,7 +578,8 @@ impl TableDelegate for ProcTable {
                         .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(text).child(total))
                         .child(div().text_xs().text_color(muted).child(c.title())),
                 ),
-                None => el.child(c.title()),
+                // a one-line title sits in the middle of the header's height, as the two-line ones do
+                None => el.flex().items_center().child(c.title()),
             })
             .when(c.sort() == SortKey::Io, |el| {
                 el.tooltip(|window, cx| Tooltip::new(text::col_io_tooltip()).build(window, cx))
