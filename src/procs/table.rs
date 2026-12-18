@@ -228,6 +228,14 @@ impl ProcTable {
         true
     }
 
+    /// A click on column `col_ix`'s header: the same column turns its order round; another one starts as Task Manager
+    /// does, the name A to Z and the numbers largest first.
+    pub fn header_sort(&mut self, col_ix: usize) {
+        let key = self.col(col_ix).sort();
+        self.view.sort = next_sort(self.view.sort, key);
+        self.refresh(Cause::Sort);
+    }
+
     /// The pointer moved over a row of the table.
     pub fn pointer_over(&mut self, row_ix: usize) {
         self.pointer = Pointer { in_table: true, row: Some(row_ix), at: Instant::now() };
@@ -542,7 +550,7 @@ impl TableDelegate for ProcTable {
         &mut self,
         col_ix: usize,
         _: &mut Window,
-        _: &mut Context<TableState<Self>>,
+        cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let c = self.col(col_ix);
         let total = self.column_total(c);
@@ -551,6 +559,15 @@ impl TableDelegate for ProcTable {
         div()
             .id(c.key())
             .size_full()
+            .cursor_pointer()
+            // the whole header sorts, not only the kit's small arrow (the user, 2026-12-18), as in Task Manager
+            .on_click(cx.listener(move |table, _, _, cx| {
+                table.delegate_mut().header_sort(col_ix);
+                // the header's arrow is the table's own column state: read the columns again
+                table.refresh(cx);
+                let t = cx.entity();
+                cx.defer(move |cx| t.update(cx, sync_selection));
+            }))
             .when(c.heat(), |el| el.pl(CELL_PAD))
             .map(|el| match total {
                 Some(total) => el.child(
@@ -866,6 +883,15 @@ impl TableDelegate for ProcTable {
     }
 }
 
+/// The sort after a click on `key`'s header while the table is sorted by `now`.
+pub fn next_sort(now: Sort, key: SortKey) -> Sort {
+    if now.key == key {
+        Sort { key, desc: !now.desc }
+    } else {
+        Sort { key, desc: key != SortKey::Name }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // not `super::*`: gpui's glob brings its own `test` macro, which shadows the built-in one
@@ -1048,6 +1074,21 @@ mod tests {
         feed(&mut t, vec![p(1, 1.0), p(2, 5.0)], Cause::Snapshot);
         assert_eq!(pids(&t), vec![1, 2], "held: the pointer is on the selected row");
         assert!(t.held);
+    }
+
+    #[test]
+    fn a_header_click_turns_its_own_order_round_and_starts_others_as_task_manager() {
+        use super::next_sort;
+        let by_name = Sort::default();
+        assert_eq!(next_sort(by_name, SortKey::Cpu), Sort { key: SortKey::Cpu, desc: true });
+        assert_eq!(next_sort(Sort { key: SortKey::Cpu, desc: true }, SortKey::Cpu), Sort { key: SortKey::Cpu, desc: false });
+        assert_eq!(next_sort(Sort { key: SortKey::Cpu, desc: true }, SortKey::Name), Sort { key: SortKey::Name, desc: false });
+        let mut t = table();
+        feed(&mut t, vec![p(1, 1.0), p(2, 5.0)], Cause::Reset);
+        let cpu = t.columns.cols().iter().position(|c| c.sort() == SortKey::Cpu).unwrap();
+        t.view.sort = by_name;
+        t.header_sort(cpu);
+        assert_eq!(pids(&t), vec![2, 1]);
     }
 
     #[test]
