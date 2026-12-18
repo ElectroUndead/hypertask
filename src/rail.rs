@@ -51,6 +51,33 @@ pub struct RailState<'a> {
     pub replacement: Option<&'a crate::win::replace::Replacement>,
     /// The shortcut key that opens HyperTask, as "Ctrl+Alt+T"; `None` when there is none.
     pub shortcut: Option<&'a str>,
+    /// The rail's width as drawn, on its way between `COLLAPSED` and `EXPANDED` while it opens or closes.
+    pub width: f32,
+    /// Where the active page's highlight is, from the rail's top (`pill_top`), sliding as the page changes.
+    pub pill_top: f32,
+    /// The rail button's half turn: 0 open, 1 closed.
+    pub turn: f32,
+}
+
+/// Each entry's height, and the room the button at the top takes with the gap under it.
+const ITEM_H: f32 = 34.;
+const GAP: f32 = 2.;
+const TOGGLE_ROOM: f32 = 30. + 4. + GAP;
+const PAD: f32 = 8.;
+
+/// Where entry `index` starts, from the rail's top edge: the active page's highlight is drawn there.
+pub fn pill_top(index: usize, toggle: bool) -> f32 {
+    PAD + if toggle { TOGGLE_ROOM } else { 0. } + index as f32 * (ITEM_H + GAP)
+}
+
+impl RailState<'_> {
+    /// How much of the names shows: 0 at the narrow width, 1 at the wide one, in between while the rail moves.
+    fn labels(&self) -> f32 {
+        if self.mode == Mode::Bottom {
+            return 0.;
+        }
+        ((self.width - COLLAPSED) / (EXPANDED - COLLAPSED)).clamp(0., 1.)
+    }
 }
 
 /// rustyfiles' selection pill (`theme::selection_pill_joined` there): a short accent bar at the left edge of the
@@ -74,7 +101,7 @@ fn nav_item(page: Page, number: usize, state: &RailState, look: &Look, cx: &mut 
     let p = &look.palette;
     let active = page == state.page;
     let bottom = state.mode == Mode::Bottom;
-    let icons_only = state.mode != Mode::Expanded;
+    let labels = state.labels();
     let tip = match crate::registry::page_shortcut(page) {
         Some(key) => format!("{} ({key})", page.label()),
         None => page.label().to_string(),
@@ -83,20 +110,22 @@ fn nav_item(page: Page, number: usize, state: &RailState, look: &Look, cx: &mut 
     div()
         .id(page.id())
         .relative()
-        .h(px(34.))
-        .px_3()
+        .h(px(ITEM_H))
+        .flex_none()
+        .px(px(8.))
         .flex()
         .items_center()
         .gap_3()
+        .overflow_hidden()
         .rounded_md()
         .cursor_pointer()
         .border_2()
         .border_color(transparent_black())
-        .when(bottom, |el| el.flex_1())
-        .when(icons_only, |el| el.justify_center())
+        .when(bottom, |el| el.flex_1().justify_center())
         .when_some(state.focus.get(number - 1), |el, f| el.track_focus(f))
         .focus_visible(move |s| s.border_color(ring))
-        .when(active, |el| el.bg(p.tab_active).child(pill(look, bottom)))
+        // beside the rail the highlight and its pill slide on their own (`render`); along the bottom they sit here
+        .when(active && bottom, |el| el.bg(p.tab_active).child(pill(look, bottom)))
         .when(!active, |el| el.hover(|s| s.bg(p.hover)))
         .child(
             Icon::new(IconName::Info)
@@ -104,7 +133,9 @@ fn nav_item(page: Page, number: usize, state: &RailState, look: &Look, cx: &mut 
                 .small()
                 .text_color(if active { p.text } else { p.text_secondary }),
         )
-        .when(!icons_only, |el| el.child(div().flex_1().min_w_0().child(page.label())))
+        .when(labels > 0.01, |el| {
+            el.child(div().flex_1().min_w_0().whitespace_nowrap().opacity(labels).child(page.label()))
+        })
         // the name and the shortcut, always: an icon alone doesn't say which page it opens
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .on_click(cx.listener(move |this, _, window, cx| this.open(page, window, cx)))
@@ -117,13 +148,13 @@ fn elevation(state: &RailState, look: &Look, cx: &mut Context<TaskManager>) -> O
         return None;
     }
     let p = &look.palette;
-    let icons_only = state.mode != Mode::Expanded;
+    let labels = state.labels();
     let ring = ring(look);
     Some(
         h_flex()
             .id("elevate")
             .gap_2()
-            .px_3()
+            .px(px(8.))
             .py_2()
             .rounded_md()
             .text_xs()
@@ -131,12 +162,14 @@ fn elevation(state: &RailState, look: &Look, cx: &mut Context<TaskManager>) -> O
             .cursor_pointer()
             .border_2()
             .border_color(transparent_black())
-            .when(icons_only, |el| el.justify_center())
+            .overflow_hidden()
+            .when(state.mode == Mode::Bottom, |el| el.justify_center())
             .focus_visible(move |s| s.border_color(ring))
             .hover(|s| s.bg(p.hover))
-            .child(Icon::new(IconName::Info).path("icons/shield.svg").small())
-            // the label wraps instead of running past the narrow rail
-            .when(!icons_only, |el| el.child(div().flex_1().min_w_0().child(text::run_as_admin())))
+            .child(Icon::new(IconName::Info).path("icons/shield.svg").small().flex_none())
+            .when(labels > 0.01, |el| {
+                el.child(div().flex_1().min_w_0().whitespace_nowrap().opacity(labels).child(text::run_as_admin()))
+            })
             .tooltip(|window, cx| Tooltip::new(text::run_as_admin()).build(window, cx))
             .on_click(cx.listener(|this, _, window, cx| this.relaunch_elevated(window, cx)))
             .into_any_element(),
@@ -155,13 +188,13 @@ fn foot_row(
     cx: &mut Context<TaskManager>,
 ) -> AnyElement {
     let p = &look.palette;
-    let icons_only = state.mode != Mode::Expanded;
+    let labels = state.labels();
     let ring = ring(look);
     let tip = label.clone();
     h_flex()
         .id(id)
         .gap_2()
-        .px_3()
+        .px(px(8.))
         .py_2()
         .rounded_md()
         .text_xs()
@@ -169,11 +202,12 @@ fn foot_row(
         .cursor_pointer()
         .border_2()
         .border_color(transparent_black())
-        .when(icons_only, |el| el.justify_center())
+        .overflow_hidden()
+        .when(state.mode == Mode::Bottom, |el| el.justify_center())
         .focus_visible(move |s| s.border_color(ring))
         .hover(|s| s.bg(p.hover))
-        .child(Icon::new(IconName::Info).path(icon).small())
-        .when(!icons_only, |el| el.child(div().flex_1().min_w_0().child(label)))
+        .child(Icon::new(IconName::Info).path(icon).small().flex_none())
+        .when(labels > 0.01, |el| el.child(div().flex_1().min_w_0().whitespace_nowrap().opacity(labels).child(label)))
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .on_click(cx.listener(move |this, _, window, cx| on_click(this, window, cx)))
         .into_any_element()
@@ -244,25 +278,30 @@ fn toggle(state: &RailState, look: &Look, cx: &mut Context<TaskManager>) -> AnyE
     let p = &look.palette;
     let collapsed = state.mode == Mode::Collapsed;
     let ring = ring(look);
-    let (icon, tip) = if collapsed {
-        ("icons/panel-left-open.svg", text::expand_rail())
-    } else {
-        ("icons/panel-left-close.svg", text::collapse_rail())
-    };
+    let tip = if collapsed { text::expand_rail() } else { text::collapse_rail() };
+    let turn = state.turn;
     h_flex()
         .id("rail-toggle")
         .h(px(30.))
-        .px_3()
+        .flex_none()
+        .px(px(8.))
         .mb_1()
         .rounded_md()
         .cursor_pointer()
         .border_2()
         .border_color(transparent_black())
         .text_color(p.text_secondary)
-        .when(collapsed, |el| el.justify_center())
         .focus_visible(move |s| s.border_color(ring))
         .hover(|s| s.bg(p.hover))
-        .child(Icon::new(IconName::Info).path(icon).small())
+        // the closing panel turns half way round on a little bounce as the rail closes, and back as it opens
+        .child(
+            svg()
+                .path("icons/panel-left-close.svg")
+                .size(px(16.))
+                .flex_none()
+                .text_color(p.text_secondary)
+                .with_transformation(Transformation::rotate(radians(std::f32::consts::PI * turn))),
+        )
         .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
         .on_click(cx.listener(|this, _, _, cx| this.toggle_rail(cx)))
         .into_any_element()
@@ -295,14 +334,27 @@ pub fn render(state: RailState, look: &Look, cx: &mut Context<TaskManager>) -> A
             .child(shortcut)
             .children(elevate)
             .into_any_element(),
-        mode => {
+        _ => {
             let toggle = state.toggle.then(|| toggle(&state, look, cx));
+            // the active page's highlight and pill, sliding between the entries (inalterm's selection pill)
+            let highlight = div()
+                .absolute()
+                .left(px(PAD))
+                .right(px(PAD))
+                .top(px(state.pill_top))
+                .h(px(ITEM_H))
+                .rounded_md()
+                .bg(p.tab_active)
+                .child(pill(look, false));
             v_flex()
-                .w(px(if mode == Mode::Expanded { EXPANDED } else { COLLAPSED }))
+                .relative()
+                .w(px(state.width))
                 .flex_none()
                 .h_full()
-                .p_2()
-                .gap_0p5()
+                .overflow_hidden()
+                .p(px(PAD))
+                .gap(px(GAP))
+                .child(highlight)
                 .bg(p.sidebar_bg)
                 .border_r_1()
                 .border_color(p.divider)
@@ -339,5 +391,18 @@ mod tests {
     fn under_720_it_lies_along_the_bottom() {
         assert_eq!(mode(719., false), Mode::Bottom);
         assert_eq!(mode(520., true), Mode::Bottom);
+    }
+}
+
+#[cfg(test)]
+mod pill_tests {
+    use super::pill_top;
+
+    #[test]
+    fn the_highlight_lands_on_each_entry_under_the_button_or_without_it() {
+        assert_eq!(pill_top(0, false), 8.);
+        assert_eq!(pill_top(2, false), 8. + 2. * 36.);
+        // the button at the top and its margin push every entry down by the same 36 px
+        assert_eq!(pill_top(1, true) - pill_top(1, false), 36.);
     }
 }

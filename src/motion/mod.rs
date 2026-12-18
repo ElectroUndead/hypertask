@@ -13,3 +13,18 @@ pub mod clock;
 pub mod ease;
 pub mod fade;
 pub mod spring;
+
+/// The house springs, the same four inalterm uses, so the two add-ons move alike. Springs, not tweens: a motion
+/// stopped half way carries its speed into the new target.
+pub mod springs {
+    use super::spring::Spring;
+
+    /// Quick and without bounce: the selection pill, hover fills, focus rings.
+    pub const SNAPPY: Spring = Spring::critical(28.0);
+    /// Calm and without bounce: the rail opening and closing, panels sliding.
+    pub const SMOOTH: Spring = Spring::critical(18.0);
+    /// A touch of overshoot: things arriving (a page, the palette).
+    pub const LIVELY: Spring = Spring::new(24.0, 0.78);
+    /// A visible bounce, for small playful moments only (the rail button's turn).
+    pub const BOUNCY: Spring = Spring::new(26.0, 0.55);
+}

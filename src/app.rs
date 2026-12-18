@@ -23,6 +23,7 @@ use crate::look::rf_settings::ThemePref;
 use crate::look::{self, Look, Sources};
 use crate::motion::clock::Clock;
 use crate::motion::spring::{Motion, Spring};
+use crate::motion::springs;
 use crate::palette::search::{Index, ProcAction, Run, ServiceAction};
 use crate::palette::{Palette, PaletteEvent};
 use crate::perf::{self, PerfState};
@@ -192,6 +193,13 @@ pub struct TaskManager {
     strip_mode: StripMode,
     strip_height: Motion,
     strip_clock: Clock,
+    /// The window's own motions, on one clock: the rail's width as it opens and closes, the active page's pill
+    /// sliding between the rail's entries, and a page coming in (0 just switched, 1 settled).
+    ui_clock: Clock,
+    rail_width: Motion,
+    rail_pill: Motion,
+    rail_turn: Motion,
+    page_in: Motion,
     strip_caches: HashMap<Tile, PathCache>,
     hot: [Hot; 5],
     /// The Performance panel shown open (full width, with details).
@@ -453,6 +461,11 @@ impl TaskManager {
             strip_mode,
             strip_height: Motion::at(Spring::critical(STRIP_SPRING), strip::wanted_height(strip_mode, f32::from(window.viewport_size().height))),
             strip_clock: Clock::new(),
+            ui_clock: Clock::new(),
+            rail_width: Motion::at(springs::SMOOTH, if saved.rail_collapsed { rail::COLLAPSED } else { rail::EXPANDED }),
+            rail_pill: Motion::at(springs::SNAPPY, rail::pill_top(page_index(page), true)),
+            rail_turn: Motion::at(springs::BOUNCY, if saved.rail_collapsed { 1. } else { 0. }),
+            page_in: Motion::at(springs::LIVELY, 1.),
             strip_caches: Tile::ALL.iter().map(|t| (*t, PathCache::default())).collect(),
             hot: Default::default(),
             expanded: None,
@@ -536,6 +549,11 @@ impl TaskManager {
         if let Some(palette) = self.palette.clone() {
             self.palette_ran = true;
             palette.update(cx, |p, cx| p.close(cx));
+        }
+        if self.page != page {
+            // the new page comes in from a little below, fading up; the old one is simply gone
+            self.page_in = Motion::at(springs::LIVELY, 0.);
+            self.page_in.set_target(1., self.ui_clock.now(), self.motion(cx));
         }
         self.page = page;
         self.services.update(cx, |s, cx| s.set_shown(page == Page::Services, cx));
@@ -1068,6 +1086,20 @@ impl Render for TaskManager {
         };
         let width = f32::from(window.viewport_size().width);
         let rail_mode = rail::mode(width, self.rail_collapsed);
+        // The rail's width, its pill and the page coming in move on springs, as inalterm's sidebar does; frames are
+        // asked for only while one of them moves.
+        let ui_animate = self.motion(cx);
+        self.ui_clock.tick(now);
+        let t = self.ui_clock.now();
+        let toggle = width >= rail::COLLAPSE_BELOW;
+        let wide = rail_mode == rail::Mode::Expanded;
+        self.rail_width.set_target(if wide { rail::EXPANDED } else { rail::COLLAPSED }, t, ui_animate);
+        self.rail_pill.set_target(rail::pill_top(page_index(self.page), toggle), t, ui_animate);
+        self.rail_turn.set_target(if wide { 0. } else { 1. }, t, ui_animate);
+        if [&self.rail_width, &self.rail_pill, &self.rail_turn, &self.page_in].iter().any(|m| m.running(t)) {
+            window.request_animation_frame();
+        }
+        let page_in = self.page_in.value(t);
         let shortcut_label = match &self.shortcut {
             Some(crate::win::shortcut::State::Ours(Some(key))) => Some(key.label()),
             _ => None,
@@ -1077,8 +1109,11 @@ impl Render for TaskManager {
                 page: self.page,
                 mode: rail_mode,
                 elevated: self.elevated,
-                toggle: width >= rail::COLLAPSE_BELOW,
+                toggle,
                 focus: &self.rail_focus,
+                width: self.rail_width.value(t),
+                pill_top: self.rail_pill.value(t),
+                turn: self.rail_turn.value(t),
                 replacement: self.replacement.as_ref(),
                 shortcut: shortcut_label.as_deref(),
             },
@@ -1149,7 +1184,16 @@ impl Render for TaskManager {
                             .min_w_0()
                             .h_full()
                             .bg(p.content_bg)
-                            .child(div().flex_1().min_h_0().child(page)),
+                            // a page that was just opened rises 10 px into place as it fades up
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .relative()
+                                    .top(px((1. - page_in) * 10.))
+                                    .opacity(page_in.clamp(0., 1.))
+                                    .child(page),
+                            ),
                     ),
             )
             .children(bottom)
@@ -1169,6 +1213,11 @@ fn logo() -> Arc<RenderImage> {
         Arc::new(RenderImage::new(vec![image::Frame::new(buf)]))
     });
     LOGO.clone()
+}
+
+/// Where `page` stands in the rail, counted from 0.
+fn page_index(page: Page) -> usize {
+    Page::ALL.iter().position(|p| *p == page).unwrap_or(0)
 }
 
 #[cfg(test)]
