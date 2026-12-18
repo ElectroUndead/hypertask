@@ -129,6 +129,9 @@ pub struct ProcessesView {
     focus: FocusHandle,
     elevated: bool,
     look: Option<Look>,
+    /// The view switch's capsule, sliding to the chosen view and taking its width (inalterm's selection pill). The
+    /// buttons' places are measured as they are drawn and read on the next frame.
+    seg: Segment,
     /// The mode, sort and columns last announced with `ViewChanged`.
     announced: (ViewMode, Sort, ColumnSet),
     /// A frame for the movement of the rows is waiting on a timer; one is enough.
@@ -256,6 +259,7 @@ impl ProcessesView {
             focus: cx.focus_handle(),
             elevated,
             look: None,
+            seg: Segment::default(),
             announced,
             frame_armed: false,
             drawer: drawer.clone(),
@@ -467,6 +471,7 @@ impl ProcessesView {
 
     /// Rustyfiles' Animations setting: without it the rows jump to their places.
     pub fn set_motion(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.seg.animate = on;
         self.table.update(cx, |t, _| {
             if t.delegate().anim.animate() != on {
                 t.delegate_mut().anim.set_animate(on);
@@ -1114,12 +1119,35 @@ impl Render for ProcessesView {
         let text_color = self.look.map_or(cx.theme().foreground, |l| l.palette.text);
 
         let border = self.look.map_or(cx.theme().border, |l| l.palette.border);
+        // the capsule goes where the chosen button was drawn last frame; until the buttons have been drawn once it
+        // waits, rather than guessing their widths
+        let (seg_x, seg_w) = self.seg.frame(mode, window);
+        let (hover_bg, chosen_bg, secondary) = self.look.map_or(
+            (cx.theme().secondary, cx.theme().secondary_active, cx.theme().muted_foreground),
+            |l| (l.palette.hover, l.palette.tab_active, l.palette.text_secondary),
+        );
+        let slots = self.seg.slots.clone();
         let mode_button = |id: &'static str, label: &'static str, m: ViewMode| {
-            Button::new(id)
-                .label(label)
-                .small()
-                .ghost()
-                .selected(mode == m)
+            let slot = slots.clone();
+            let chosen = mode == m;
+            div()
+                .id(id)
+                .relative()
+                .h(px(24.))
+                .px_2p5()
+                .flex()
+                .items_center()
+                .rounded(px(5.))
+                .text_sm()
+                .cursor_pointer()
+                .text_color(if chosen { text_color } else { secondary })
+                .when(!chosen, |el| el.hover(|s| s.bg(hover_bg)))
+                .child(
+                    canvas(move |b, _, _| slot.set(m, b), |_, _, _, _| {})
+                        .absolute()
+                        .size_full(),
+                )
+                .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_mode(m, cx)))
         };
 
@@ -1174,11 +1202,24 @@ impl Render for ProcessesView {
                         bar.child(
                             // one segmented control: the three views are one choice, not three actions
                             h_flex()
+                                .relative()
                                 .gap_0p5()
                                 .p_0p5()
                                 .rounded_md()
                                 .border_1()
                                 .border_color(border)
+                                .when_some(seg_w.filter(|w| *w > 0.), |el, w| {
+                                    el.child(
+                                        div()
+                                            .absolute()
+                                            .top(px(2.))
+                                            .bottom(px(2.))
+                                            .left(px(seg_x))
+                                            .w(px(w))
+                                            .rounded(px(5.))
+                                            .bg(chosen_bg),
+                                    )
+                                })
                                 .child(mode_button("mode-types", text::mode_types(), ViewMode::Types))
                                 .child(mode_button("mode-list", text::mode_list(), ViewMode::List))
                                 .child(mode_button("mode-tree", text::mode_tree(), ViewMode::Tree)),
@@ -1363,3 +1404,91 @@ impl Render for ProcessesView {
             )
     }
 }
+
+/// Where the view switch's buttons were drawn, for its sliding capsule.
+#[derive(Default)]
+struct Slots {
+    buttons: std::cell::Cell<[Option<Bounds<Pixels>>; 3]>,
+}
+
+/// The first button's distance from the switch's inside edge: its `p_0p5`.
+const SEG_INSET: f32 = 2.;
+
+impl Slots {
+    fn set(&self, mode: ViewMode, b: Bounds<Pixels>) {
+        let mut all = self.buttons.get();
+        all[seg_index(mode)] = Some(b);
+        self.buttons.set(all);
+    }
+
+    /// The chosen button's left edge inside the switch and its width, counted from the first button: the
+    /// switch's own measured box did not line up with its buttons.
+    fn place(&self, mode: ViewMode) -> Option<(f32, f32)> {
+        let all = self.buttons.get();
+        let first = all[0]?;
+        let b = all[seg_index(mode)]?;
+        Some((SEG_INSET + f32::from(b.origin.x - first.origin.x), f32::from(b.size.width)))
+    }
+}
+
+fn seg_index(mode: ViewMode) -> usize {
+    match mode {
+        ViewMode::Types => 0,
+        ViewMode::List => 1,
+        ViewMode::Tree => 2,
+    }
+}
+
+/// The view switch's capsule: its place and width on springs, on a clock of its own.
+struct Segment {
+    slots: Rc<Slots>,
+    clock: crate::motion::clock::Clock,
+    x: crate::motion::spring::Motion,
+    w: crate::motion::spring::Motion,
+    /// Nothing measured yet: the first place is taken at once, not slid to from the left edge.
+    placed: bool,
+    /// One frame was asked for to measure the buttons: never more, so a switch that is not drawn (several rows
+    /// selected) costs no frames while it waits.
+    asked: bool,
+    animate: bool,
+}
+
+impl Default for Segment {
+    fn default() -> Self {
+        use crate::motion::springs::SNAPPY;
+        Self {
+            slots: Rc::default(),
+            clock: crate::motion::clock::Clock::new(),
+            x: crate::motion::spring::Motion::at(SNAPPY, 0.),
+            w: crate::motion::spring::Motion::at(SNAPPY, 0.),
+            placed: false,
+            asked: false,
+            animate: true,
+        }
+    }
+}
+
+impl Segment {
+    /// Where the capsule is drawn this frame, and a frame more asked for while it moves.
+    fn frame(&mut self, mode: ViewMode, window: &mut Window) -> (f32, Option<f32>) {
+        self.clock.tick(Instant::now());
+        let now = self.clock.now();
+        let Some((x, w)) = self.slots.place(mode) else {
+            // drawn this frame, measured for the next one
+            if !self.asked {
+                self.asked = true;
+                window.request_animation_frame();
+            }
+            return (0., None);
+        };
+        let animate = self.animate && self.placed;
+        self.x.set_target(x, now, animate);
+        self.w.set_target(w, now, animate);
+        self.placed = true;
+        if self.x.running(now) || self.w.running(now) {
+            window.request_animation_frame();
+        }
+        (self.x.value(now), Some(self.w.value(now)))
+    }
+}
+
