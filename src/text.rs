@@ -931,3 +931,12 @@ pub fn remove() -> &'static str {
 pub fn shortcut_failed(why: &str) -> String {
     fill(t!("Couldn't change the shortcut key: {why}"), &[("why", why)])
 }
+
+/// Tabular digits (`tnum`): numbers in a column line up and don't jiggle as they change.
+pub fn tabular_digits() -> gpui_kit::FontFeatures {
+    const TNUM: gpui_kit::FontFeatureTag = match gpui_kit::FontFeatureTag::new(*b"tnum") {
+        Some(t) => t,
+        None => panic!("tnum is four letters"),
+    };
+    gpui_kit::FontFeatures::new([(TNUM, 1)])
+}

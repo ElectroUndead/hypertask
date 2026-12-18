@@ -290,7 +290,7 @@ fn one(s: &StripState, tile: Tile, look: &Look, cx: &mut Context<TaskManager>) -
                                 .line_height(px(24.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(figure_color)
-                                .font_features(FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])))
+                                .font_features(crate::text::tabular_digits())
                                 .child(value),
                         ),
                 )

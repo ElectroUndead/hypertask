@@ -647,7 +647,7 @@ impl TableDelegate for ProcTable {
             let cell = div()
                 .text_color(self.palette.text)
                 // tabular digits: numbers in a column line up and don't jiggle as they change
-                .font_features(FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
+                .font_features(crate::text::tabular_digits());
             if !c.heat() {
                 return cell.child(self.cell_text(row_ix, col_ix)).into_any_element();
             }

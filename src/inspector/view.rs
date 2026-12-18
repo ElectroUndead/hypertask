@@ -53,7 +53,7 @@ fn heading(label: &str, look: &Look) -> Div {
 }
 
 fn tabular() -> FontFeatures {
-    FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
+    crate::text::tabular_digits()
 }
 
 /// The whole card.

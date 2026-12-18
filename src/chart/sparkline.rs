@@ -41,7 +41,7 @@ impl Shape {
     pub const TILE: Shape = Shape { fill: 0.16, fade_in: Some((0.22, 0.66)) };
 }
 
-/// The built paths of one chart, kept between frames. One per chart on screen: the card of a device and its panel
+/// The laid out curve of one chart, kept between frames. One per chart on screen: the card of a device and its panel
 /// are two charts, with sizes of their own.
 #[derive(Clone, Default)]
 pub struct PathCache(Rc<RefCell<Option<Built>>>);
@@ -52,10 +52,37 @@ struct Built {
     size: (f32, f32),
     /// How far the line moves left in one step, in pixels.
     step: f32,
-    /// Both with their origin at the chart's top left corner, in the position where the newest point is at the right
-    /// edge. `None` when the tessellator refused the curve: that part is then not drawn.
-    line: Option<Path<Pixels>>,
-    area: Option<Path<Pixels>>,
+    /// The points and the curve through them, with their origin at the chart's top left corner, in the position where
+    /// the newest point is at the right edge. rf-gpui's paths can't be moved once built, and its renderer draws curves
+    /// without tessellating them, so the paths are built again each frame from these, at the frame's offset.
+    points: Vec<(f32, f32)>,
+    segments: Vec<super::monotone::Segment>,
+    bottom: f32,
+}
+
+impl Built {
+    /// The line, or the area under it, at `(dx, dy)`; `None` when the builder refused the curve: that part is then not
+    /// drawn.
+    fn path(&self, area: bool, dx: f32, dy: f32) -> Option<Path> {
+        let pt = |(x, y): (f32, f32)| point(px(x + dx), px(y + dy));
+        let first = *self.points.first()?;
+        let last = *self.points.last()?;
+        let mut b = if area { PathBuilder::fill() } else { PathBuilder::stroke(px(1.5)) };
+        if area {
+            b.move_to(pt((first.0, self.bottom)));
+            b.line_to(pt(first));
+        } else {
+            b.move_to(pt(first));
+        }
+        for s in &self.segments {
+            b.cubic_bezier_to(pt(s[3]), pt(s[1]), pt(s[2]));
+        }
+        if area {
+            b.line_to(pt((last.0, self.bottom)));
+            b.close();
+        }
+        b.build().ok()
+    }
 }
 
 /// Fills its parent. The newest point sits at the right edge once settled, so a history shorter than a minute grows
@@ -123,16 +150,16 @@ fn paint(
     let dx = f32::from(bounds.origin.x) + shift;
     let dy = f32::from(bounds.origin.y);
     if shape.fill > 0.0
-        && let Some(area) = &built.area
+        && let Some(area) = built.path(true, dx, dy)
     {
         let fade = linear_gradient(
             180.,
             linear_color_stop(Hsla { a: shape.fill, ..color }, 0.),
             linear_color_stop(Hsla { a: 0.0, ..color }, 1.),
         );
-        window.paint_path(moved(area, dx, dy), fade);
+        window.paint_path(area, fade);
     }
-    if let Some(line) = &built.line {
+    if let Some(line) = built.path(false, dx, dy) {
         // a line that fades in from the left is a horizontal gradient over the line's own bounds, which are the
         // chart's width once its history is a full one
         let paint: Background = match shape.fade_in {
@@ -143,22 +170,8 @@ fn paint(
             ),
             None => color.into(),
         };
-        window.paint_path(moved(line, dx, dy), paint);
+        window.paint_path(line, paint);
     }
-}
-
-/// A copy of `path` moved by (`dx`, `dy`): a few thousand vertices to add to, where building it again is a
-/// tessellation.
-fn moved(path: &Path<Pixels>, dx: f32, dy: f32) -> Path<Pixels> {
-    let mut path = path.clone();
-    let (dx, dy) = (px(dx), px(dy));
-    path.bounds.origin.x += dx;
-    path.bounds.origin.y += dy;
-    for v in &mut path.vertices {
-        v.xy_position.x += dx;
-        v.xy_position.y += dy;
-    }
-    path
 }
 
 /// Where drawn point `i` of `n` sits on a chart `w` wide spanning `span` seconds, each point standing for
@@ -197,21 +210,7 @@ fn build(series: &Arc<Series>, (w, full_h): (f32, f32)) -> Option<Built> {
         })
         .collect();
     let segments = monotone(&points);
-    let pt = |(x, y): (f32, f32)| point(px(x), px(y));
-
-    let mut line = PathBuilder::stroke(px(1.5));
-    let mut area = PathBuilder::fill();
-    line.move_to(pt(points[0]));
-    area.move_to(pt((points[0].0, bottom)));
-    area.line_to(pt(points[0]));
-    for s in &segments {
-        line.cubic_bezier_to(pt(s[3]), pt(s[1]), pt(s[2]));
-        area.cubic_bezier_to(pt(s[3]), pt(s[1]), pt(s[2]));
-    }
-    area.line_to(pt((points[n - 1].0, bottom)));
-    area.close();
-
-    Some(Built { series: series.clone(), size: (w, full_h), step, line: line.build().ok(), area: area.build().ok() })
+    Some(Built { series: series.clone(), size: (w, full_h), step, points, segments, bottom })
 }
 
 #[cfg(test)]

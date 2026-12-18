@@ -117,23 +117,24 @@ fn main() {
                 }),
                 ..base
             };
-            let (window, _) = gpui_kit::open_window(options, cx, |window, cx| {
+            // the window opens on rf-gpui's own time (a task); once it is there, the program comes forward
+            let opening = gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| app::TaskManager::new(theme, saved, window, cx))
-            })
-            .expect("open the main window");
-            cx.activate(true);
-
-            // a later start (the Dock again, a second shortcut) brings this window forward, restoring it if minimized
-            if let Some(mut shows) = shows {
-                cx.spawn(async move |cx| {
+            });
+            cx.spawn(async move |cx| {
+                let (window, _) = opening.await.expect("open the main window");
+                cx.update(|cx| cx.activate(true));
+                // a later start (the Dock again, a second shortcut) brings this window forward, restoring it if
+                // minimized
+                if let Some(mut shows) = shows {
                     while shows.next().await.is_some() {
                         let _ = window.update(cx, |_, window, cx| {
                             window.activate_window();
                             cx.activate(true);
                         });
                     }
-                })
-                .detach();
-            }
+                }
+            })
+            .detach();
         });
 }
