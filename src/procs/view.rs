@@ -1222,9 +1222,10 @@ impl Render for ProcessesView {
                     .child(
                         Input::new(&self.search)
                             .small()
-                            .w(px(280.))
-                            // the box keeps its width; the buttons after it make way instead
-                            .flex_none()
+                            .w(px(240.))
+                            // the box gives a little before anything is cut, never below 160 px
+                            .min_w(px(160.))
+                            .flex_shrink_1()
                             .prefix(Icon::new(IconName::Search).small())
                             .cleanable(true),
                     )
@@ -1339,8 +1340,11 @@ impl Render for ProcessesView {
                             })
                     })
                     .child(
+                        // the secondary actions are icons with their names as tooltips (the user, 2026-12-18: the bar
+                        // didn't fit unless the window was very wide); End task keeps its word
                         Button::new("priority")
-                            .label(text::priority())
+                            .icon(Icon::new(IconName::Info).path("icons/gauge.svg"))
+                            .tooltip(text::priority())
                             .small()
                             .ghost()
                             .dropdown_caret(true)
@@ -1354,8 +1358,8 @@ impl Render for ProcessesView {
                     )
                     .child(
                         Button::new("efficiency")
-                            .label(text::efficiency_mode())
                             .icon(Icon::new(IconName::Info).path("icons/leaf.svg"))
+                            .tooltip(text::efficiency_mode())
                             .small()
                             .ghost()
                             .selected(efficient)
@@ -1364,7 +1368,8 @@ impl Render for ProcessesView {
                     )
                     .child(
                         Button::new("reveal")
-                            .label(text::open_location())
+                            .icon(Icon::new(IconName::Info).path("icons/folder-open.svg"))
+                            .tooltip(text::open_location())
                             .small()
                             .ghost()
                             .disabled(!has_exe)
@@ -1374,9 +1379,10 @@ impl Render for ProcessesView {
                     )
                     .child(
                         Button::new("end-tree")
-                            .label(text::end_tree())
+                            .icon(Icon::new(IconName::Info).path("icons/list-tree.svg"))
+                            .tooltip(text::end_tree())
                             .small()
-                            .outline()
+                            .ghost()
                             .disabled(!has_selection)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.confirm_end(true, window, cx)
