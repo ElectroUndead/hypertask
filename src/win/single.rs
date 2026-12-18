@@ -45,6 +45,11 @@ pub enum Claim {
 
 /// Claims the pipe, or hands the start over to the instance that has it.
 pub fn claim() -> Claim {
+    // a test copy beside the user's own window, as rustyfiles' RUSTYFILES_MULTI_INSTANCE: without it a second start
+    // only brings the running HyperTask forward
+    if std::env::var_os("HYPERTASK_MULTI_INSTANCE").is_some_and(|v| v == "1") {
+        return Claim::Alone;
+    }
     let Some(sid) = user_sid() else {
         return Claim::Alone;
     };

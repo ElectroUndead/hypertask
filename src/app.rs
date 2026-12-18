@@ -196,6 +196,9 @@ pub struct TaskManager {
     /// The window's own motions, on one clock: the rail's width as it opens and closes, the active page's pill
     /// sliding between the rail's entries, and a page coming in (0 just switched, 1 settled).
     ui_clock: Clock,
+    /// rustyfiles' font, text size and Explorer-font switch as last put on the window: a change of them alone (the
+    /// colours the same) puts them on again.
+    applied_font: Option<(Option<String>, u16, bool)>,
     rail_width: Motion,
     rail_pill: Motion,
     rail_turn: Motion,
@@ -249,7 +252,7 @@ impl TaskManager {
         let mut sources = Sources::default();
         sources.rf.theme = theme_arg.unwrap_or_default();
         let look = look::resolve(&sources, look::is_dark(window.appearance()));
-        look::apply(&look, window, cx);
+        look::apply(&look, &sources.rf, window, cx);
 
         let mut look_sources = look::watch::watch(theme_arg);
         cx.spawn_in(window, async move |this, cx| {
@@ -462,8 +465,9 @@ impl TaskManager {
             strip_height: Motion::at(Spring::critical(STRIP_SPRING), strip::wanted_height(strip_mode, f32::from(window.viewport_size().height))),
             strip_clock: Clock::new(),
             ui_clock: Clock::new(),
+            applied_font: None,
             rail_width: Motion::at(springs::SMOOTH, if saved.rail_collapsed { rail::COLLAPSED } else { rail::EXPANDED }),
-            rail_pill: Motion::at(springs::SNAPPY, rail::pill_top(page_index(page), true)),
+            rail_pill: Motion::at(springs::SNAPPY, rail::pill_top(page_index(page))),
             rail_turn: Motion::at(springs::BOUNCY, if saved.rail_collapsed { 1. } else { 0. }),
             page_in: Motion::at(springs::LIVELY, 1.),
             strip_caches: Tile::ALL.iter().map(|t| (*t, PathCache::default())).collect(),
@@ -534,9 +538,11 @@ impl TaskManager {
 
     fn refresh_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let next = look::resolve(&self.sources, look::is_dark(window.appearance()));
-        if next != self.look {
+        let font = (self.sources.rf.font.clone(), self.sources.rf.text_percent, self.sources.rf.explorer_font);
+        if next != self.look || self.applied_font.as_ref() != Some(&font) {
             self.look = next;
-            look::apply(&next, window, cx);
+            self.applied_font = Some(font);
+            look::apply(&next, &self.sources.rf, window, cx);
             self.processes.update(cx, |p, cx| p.set_look(&next, cx));
             self.services.update(cx, |s, cx| s.set_look(&next, cx));
             cx.notify();
@@ -994,6 +1000,128 @@ fn window_state(window: &Window) -> SavedWindow {
     }
 }
 
+impl TaskManager {
+    /// The title bar's own part, as rustyfiles lays its out: the rail's button at the left with the program's icon and
+    /// name, and on the right, before the window's buttons, what used to crowd the rail's foot: the Task Manager
+    /// replacement (one menu), the shortcut key and the restart as administrator, each an icon with its name as a
+    /// tooltip.
+    fn title_bar(
+        &self,
+        toggle: bool,
+        turn: f32,
+        shortcut: Option<String>,
+        look: &Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use gpui_kit::component::button::{Button, ButtonVariants as _};
+        use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+        use gpui_kit::component::{Icon, IconName, Sizable as _};
+        let p = look.palette;
+        let collapsed = rail::mode(f32::MAX, self.rail_collapsed) == rail::Mode::Collapsed;
+        let rail_button = toggle.then(|| {
+            let tip = if collapsed { text::expand_rail() } else { text::collapse_rail() };
+            div()
+                .id("rail-toggle")
+                .size(px(28.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .cursor_pointer()
+                .hover(|s| s.bg(p.hover))
+                // the panel turns half way round on a little bounce as the rail closes, and back as it opens
+                .child(
+                    svg()
+                        .path("icons/panel-left-close.svg")
+                        .size(px(16.))
+                        .text_color(p.text_secondary)
+                        .with_transformation(Transformation::rotate(radians(std::f32::consts::PI * turn))),
+                )
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx))
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_rail(cx)))
+        });
+        let left = h_flex()
+            .gap_2()
+            .children(rail_button)
+            // the program's icon, the one the taskbar shows
+            .child(img(logo()).size(px(16.)).flex_none())
+            .child(div().text_sm().child(text::app_name()));
+
+        let this = cx.entity().downgrade();
+        let replacement = self.replacement.clone();
+        let task_manager = Button::new("task-manager-menu")
+            .icon(Icon::new(IconName::Info).path("icons/app-window.svg"))
+            .ghost()
+            .small()
+            .tooltip(text::open_windows_task_manager())
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                use crate::win::replace::Replacement;
+                let replace_item = match &replacement {
+                    Some(Replacement::Ours { .. }) => Some(
+                        PopupMenuItem::new(text::restore_task_manager())
+                            .icon(Icon::new(IconName::Check))
+                            .on_click({
+                                let this = this.clone();
+                                move |_, window, cx| {
+                                    let _ = this.update(cx, |t, cx| t.toggle_task_manager_replacement(window, cx));
+                                }
+                            }),
+                    ),
+                    Some(Replacement::Windows) => Some(
+                        PopupMenuItem::new(text::replace_task_manager())
+                            .icon(Icon::new(IconName::Info).path("icons/shield.svg"))
+                            .on_click({
+                                let this = this.clone();
+                                move |_, window, cx| {
+                                    let _ = this.update(cx, |t, cx| t.toggle_task_manager_replacement(window, cx));
+                                }
+                            }),
+                    ),
+                    // another program owns the replacement: said, not changed
+                    Some(Replacement::Other { value }) => {
+                        Some(PopupMenuItem::new(text::replacement_other(value)).disabled(true))
+                    }
+                    // not read yet: nothing to offer rather than a guess
+                    None => None,
+                };
+                let open_real = PopupMenuItem::new(text::open_windows_task_manager())
+                    .icon(Icon::new(IconName::Info).path("icons/external-link.svg"))
+                    .on_click({
+                        let this = this.clone();
+                        move |_, window, cx| {
+                            let _ = this.update(cx, |t, cx| t.open_windows_task_manager(window, cx));
+                        }
+                    });
+                let menu = match replace_item {
+                    Some(item) => menu.item(item),
+                    None => menu,
+                };
+                menu.item(open_real)
+            });
+        let shortcut_tip: SharedString = match shortcut {
+            Some(key) => text::shortcut_key_is(&key).into(),
+            None => text::shortcut_key().into(),
+        };
+        let shortcut_button = Button::new("shortcut-key")
+            .icon(Icon::new(IconName::Info).path("icons/keyboard.svg"))
+            .ghost()
+            .small()
+            .tooltip(shortcut_tip)
+            .on_click(cx.listener(|this, _, window, cx| this.open_shortcut_dialog(window, cx)));
+        let elevate = (!self.elevated).then(|| {
+            Button::new("elevate")
+                .icon(Icon::new(IconName::Info).path("icons/shield.svg"))
+                .ghost()
+                .small()
+                .tooltip(text::run_as_admin())
+                .on_click(cx.listener(|this, _, window, cx| this.relaunch_elevated(window, cx)))
+        });
+        let right = h_flex().gap_1().mr_2().child(task_manager).child(shortcut_button).children(elevate);
+        h_flex().w_full().pr_1().justify_between().child(left).child(right).into_any_element()
+    }
+}
+
 impl Render for TaskManager {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Instant::now();
@@ -1094,7 +1222,7 @@ impl Render for TaskManager {
         let toggle = width >= rail::COLLAPSE_BELOW;
         let wide = rail_mode == rail::Mode::Expanded;
         self.rail_width.set_target(if wide { rail::EXPANDED } else { rail::COLLAPSED }, t, ui_animate);
-        self.rail_pill.set_target(rail::pill_top(page_index(self.page), toggle), t, ui_animate);
+        self.rail_pill.set_target(rail::pill_top(page_index(self.page)), t, ui_animate);
         self.rail_turn.set_target(if wide { 0. } else { 1. }, t, ui_animate);
         if [&self.rail_width, &self.rail_pill, &self.rail_turn, &self.page_in].iter().any(|m| m.running(t)) {
             window.request_animation_frame();
@@ -1108,14 +1236,9 @@ impl Render for TaskManager {
             RailState {
                 page: self.page,
                 mode: rail_mode,
-                elevated: self.elevated,
-                toggle,
                 focus: &self.rail_focus,
                 width: self.rail_width.value(t),
                 pill_top: self.rail_pill.value(t),
-                turn: self.rail_turn.value(t),
-                replacement: self.replacement.as_ref(),
-                shortcut: shortcut_label.as_deref(),
             },
             &look,
             cx,
@@ -1165,13 +1288,7 @@ impl Render for TaskManager {
                 TitleBar::new()
                     .bg(p.titlebar_bg)
                     .border_color(p.divider)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            // the program's icon, the one the taskbar shows
-                            .child(img(logo()).size(px(16.)).flex_none())
-                            .child(div().text_sm().child(text::app_name())),
-                    ),
+                    .child(self.title_bar(toggle, self.rail_turn.value(t), shortcut_label, &look, cx)),
             )
             .child(
                 h_flex()

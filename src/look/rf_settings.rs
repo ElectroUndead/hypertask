@@ -65,6 +65,32 @@ pub struct RfLook {
     pub backdrop: Backdrop,
     pub theme_folder: Option<String>,
     pub animations: Animations,
+    /// rustyfiles' interface font (Settings › Appearance › Font); `None` is its default.
+    pub font: Option<String>,
+    /// rustyfiles' text size, percent of the usual (87, 100, 112); 0 when the file doesn't say, read as 100.
+    pub text_percent: u16,
+    /// rustyfiles writes in classic Segoe UI: its File Explorer look with Explorer's own measures.
+    pub explorer_font: bool,
+}
+
+impl RfLook {
+    /// The font rustyfiles' windows write in, by rustyfiles' own rule (`settings::apply_font` there): the chosen one,
+    /// else Segoe UI with the File Explorer measures, else Windows 11's Segoe UI Variable where it is installed.
+    pub fn ui_font(&self, segoe_variable_installed: bool) -> Option<String> {
+        if let Some(f) = &self.font {
+            return Some(f.clone());
+        }
+        if self.explorer_font {
+            return Some("Segoe UI".into());
+        }
+        segoe_variable_installed.then(|| "Segoe UI Variable Text".into())
+    }
+
+    /// The windows' base size (rem) for the text size, as rustyfiles' `rem_for`: 16 px times the percent, within 75-125 %.
+    pub fn rem(&self) -> f32 {
+        let percent = if self.text_percent == 0 { 100 } else { self.text_percent };
+        16.0 * f32::from(percent.clamp(75, 125)) / 100.0
+    }
 }
 
 /// Reads the keys one by one instead of deserializing the whole file: a newer rustyfiles may write a value HyperTask
@@ -85,7 +111,15 @@ pub fn parse_settings(text: &str) -> Result<RfLook, String> {
         Some("off") => Animations::Off,
         _ => Animations::System,
     };
+    let bool_of = |key: &str| table.get(key).and_then(|v| v.as_bool()).unwrap_or(false);
     Ok(RfLook {
+        font: str_of("font").filter(|s| !s.is_empty()).map(String::from),
+        text_percent: table
+            .get("text_percent")
+            .and_then(|v| v.as_integer())
+            .and_then(|v| u16::try_from(v).ok())
+            .unwrap_or(0),
+        explorer_font: bool_of("windows_file_explorer_theme") && bool_of("explorer_metrics"),
         animations,
         theme,
         accent: str_of("accent_color").and_then(parse_hex),
@@ -134,10 +168,31 @@ mod tests {
                 backdrop: Backdrop::Solid,
                 theme_folder: Some("Nord".into()),
                 animations: Animations::System,
+                font: None,
+                text_percent: 0,
+                explorer_font: false,
             }
         );
         assert_eq!(parse_settings("animations = \"on\"").unwrap().animations, Animations::On);
         assert_eq!(parse_settings("animations = \"off\"").unwrap().animations, Animations::Off);
+    }
+
+    #[test]
+    fn the_font_and_text_size_follow_rustyfiles_rule() {
+        let l = parse_settings("font = \"Cal Sans UI\"\ntext_percent = 112").unwrap();
+        assert_eq!(l.ui_font(true).as_deref(), Some("Cal Sans UI"));
+        assert!((l.rem() - 17.92).abs() < 1e-3);
+        // no font chosen: Segoe UI Variable where installed, else gpui-kit's own
+        let d = parse_settings("").unwrap();
+        assert_eq!(d.ui_font(true).as_deref(), Some("Segoe UI Variable Text"));
+        assert_eq!(d.ui_font(false), None);
+        assert_eq!(d.rem(), 16.0);
+        // the File Explorer look with its measures writes in classic Segoe UI
+        let e = parse_settings("windows_file_explorer_theme = true\nexplorer_metrics = true").unwrap();
+        assert_eq!(e.ui_font(true).as_deref(), Some("Segoe UI"));
+        // out of range sizes are held to 75-125 %
+        assert_eq!(parse_settings("text_percent = 300").unwrap().rem(), 20.0);
+        assert_eq!(parse_settings("text_percent = \"big\"").unwrap().rem(), 16.0);
     }
 
     #[test]
