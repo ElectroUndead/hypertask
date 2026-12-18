@@ -1,6 +1,6 @@
 [package]
 name = "hypertask"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -21,10 +21,8 @@ anyhow = "1"
 # reads rustyfiles' settings.toml and theme.toml (same major as rustyfiles)
 toml = "0.8"
 log = "0.4"
-# What Windows starts at sign-in (rustyfiles' list code, no Windows API inside). A PATH dependency for now, on the
-# branch `startup-crate` of rustyfiles: it must become `git = "https://github.com/gelenmedya/rustyfiles", rev = "..."`
-# once the crate is on rustyfiles' main, before this branch is pushed.
-rf-startup = { path = "../rustyfiles-wt-startup/crates/rf-startup" }
+# What Windows starts at sign-in: rustyfiles' own list code (no Windows API inside), the same rev as rf-glass below.
+rf-startup = { git = "https://github.com/gelenmedya/rustyfiles", rev = "c9cc4c8a2d257e91e01d15694f2770c3b33ed28c" }
 env_logger = "0.11"
 
 [build-dependencies]
@@ -32,8 +30,8 @@ env_logger = "0.11"
 embed-resource = "3"
 
 [target.'cfg(windows)'.dependencies]
-# HyperGlass: rustyfiles' live glass engine (no GPUI in it), at the rev inalterm uses
-rf-glass = { git = "https://github.com/gelenmedya/rustyfiles", rev = "8a204b70a1d3a845d0e3fca29ae59ea169e86f4e" }
+# HyperGlass: rustyfiles' live glass engine (no GPUI in it), from the rustyfiles main the release went out with
+rf-glass = { git = "https://github.com/gelenmedya/rustyfiles", rev = "c9cc4c8a2d257e91e01d15694f2770c3b33ed28c" }
 windows = { version = "0.62", features = [
     "Wdk_Graphics_Direct3D",
     "Wdk_System_SystemInformation",

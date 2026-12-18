@@ -3224,7 +3224,7 @@ dependencies = [
 
 [[package]]
 name = "hypertask"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "embed-resource",
@@ -5576,8 +5576,8 @@ dependencies = [
 
 [[package]]
 name = "rf-glass"
-version = "1.2.1"
-source = "git+https://github.com/gelenmedya/rustyfiles?rev=8a204b70a1d3a845d0e3fca29ae59ea169e86f4e#8a204b70a1d3a845d0e3fca29ae59ea169e86f4e"
+version = "1.3.0"
+source = "git+https://github.com/gelenmedya/rustyfiles?rev=c9cc4c8a2d257e91e01d15694f2770c3b33ed28c#c9cc4c8a2d257e91e01d15694f2770c3b33ed28c"
 dependencies = [
  "crossbeam-channel",
  "log",
@@ -5589,6 +5589,7 @@ dependencies = [
 [[package]]
 name = "rf-startup"
 version = "1.3.0"
+source = "git+https://github.com/gelenmedya/rustyfiles?rev=c9cc4c8a2d257e91e01d15694f2770c3b33ed28c#c9cc4c8a2d257e91e01d15694f2770c3b33ed28c"
 
 [[package]]
 name = "rgb"
