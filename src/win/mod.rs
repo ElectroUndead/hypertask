@@ -14,6 +14,7 @@ pub mod replace;
 pub mod services;
 pub mod shell;
 pub mod shortcut;
+pub mod sensors;
 pub mod single;
 pub mod startup;
 pub mod sysproc;

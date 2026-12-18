@@ -51,14 +51,16 @@ pub enum Page {
     Performance,
     Startup,
     Services,
+    Sensors,
 }
 
 impl Page {
-    pub const ALL: [Page; 4] = [
+    pub const ALL: [Page; 5] = [
         Page::Processes,
         Page::Performance,
         Page::Startup,
         Page::Services,
+        Page::Sensors,
     ];
 
     pub fn label(self) -> &'static str {
@@ -67,6 +69,7 @@ impl Page {
             Page::Performance => text::tab_performance(),
             Page::Startup => text::tab_startup(),
             Page::Services => text::tab_services(),
+            Page::Sensors => text::tab_sensors(),
         }
     }
 
@@ -76,6 +79,7 @@ impl Page {
             Page::Performance => "page-performance",
             Page::Startup => "page-startup",
             Page::Services => "page-services",
+            Page::Sensors => "page-sensors",
         }
     }
 
@@ -86,6 +90,7 @@ impl Page {
             Page::Performance => "icons/gauge.svg",
             Page::Startup => "icons/rocket.svg",
             Page::Services => "icons/server-cog.svg",
+            Page::Sensors => "icons/thermometer-sun.svg",
         }
     }
 
@@ -96,6 +101,7 @@ impl Page {
             Page::Performance => "performance",
             Page::Startup => "startup",
             Page::Services => "services",
+            Page::Sensors => "sensors",
         }
     }
 
@@ -169,6 +175,7 @@ pub struct TaskManager {
     processes: Entity<ProcessesView>,
     services: Entity<crate::services::ServicesView>,
     startup: Entity<crate::startup::StartupView>,
+    sensors: Entity<crate::sensors::SensorsView>,
     last: Option<Arc<Snapshot>>,
     elevated: bool,
     look: Look,
@@ -291,6 +298,9 @@ impl TaskManager {
         let startup = cx.new(|cx| crate::startup::StartupView::new(window, cx));
         startup.update(cx, |s, cx| s.set_look(&look, cx));
         startup.update(cx, |s, cx| s.set_shown(page == Page::Startup, cx));
+        let sensors = cx.new(crate::sensors::SensorsView::new);
+        sensors.update(cx, |s, cx| s.set_look(&look, cx));
+        sensors.update(cx, |s, cx| s.set_shown(page == Page::Sensors, cx));
 
         // the firmware table and the graphics adapters take a moment to read: never on the UI thread
         // the Start menu shortcut: pointed at this copy when an update moved the add-on, then read for the sidebar
@@ -449,6 +459,7 @@ impl TaskManager {
             processes,
             services,
             startup,
+            sensors,
             last: None,
             elevated,
             look,
@@ -551,6 +562,7 @@ impl TaskManager {
             self.processes.update(cx, |p, cx| p.set_look(&next, cx));
             self.services.update(cx, |s, cx| s.set_look(&next, cx));
             self.startup.update(cx, |s, cx| s.set_look(&next, cx));
+            self.sensors.update(cx, |s, cx| s.set_look(&next, cx));
             cx.notify();
         }
     }
@@ -570,6 +582,7 @@ impl TaskManager {
         self.page = page;
         self.services.update(cx, |s, cx| s.set_shown(page == Page::Services, cx));
         self.startup.update(cx, |s, cx| s.set_shown(page == Page::Startup, cx));
+        self.sensors.update(cx, |s, cx| s.set_shown(page == Page::Sensors, cx));
         self.focus_page(window, cx);
         self.schedule_save(cx);
         cx.notify();
@@ -581,6 +594,7 @@ impl TaskManager {
             Page::Services => self.services.update(cx, |s, cx| s.focus_table(window, cx)),
             // Esc closes the open panel: the page needs the keyboard focus for that
             Page::Performance => window.focus(&self.perf_focus, cx),
+            Page::Sensors => {}
             Page::Startup => self.startup.update(cx, |s, cx| s.focus_table(window, cx)),
         }
     }
@@ -591,7 +605,7 @@ impl TaskManager {
             Page::Processes => self.processes.update(cx, |p, cx| p.focus_search(window, cx)),
             Page::Services => self.services.update(cx, |s, cx| s.focus_search(window, cx)),
             Page::Startup => self.startup.update(cx, |s, cx| s.focus_search(window, cx)),
-            Page::Performance => {}
+            Page::Performance | Page::Sensors => {}
         }
     }
 
@@ -1203,6 +1217,11 @@ impl Render for TaskManager {
             }
             Page::Services => self.services.clone().cached(StyleRefinement::default().size_full()).into_any_element(),
             Page::Startup => self.startup.clone().cached(StyleRefinement::default().size_full()).into_any_element(),
+            Page::Sensors => {
+                let mhz = self.last.as_deref().and_then(|s| s.devices.cpu_mhz);
+                self.sensors.update(cx, |s, cx| s.set_cpu_mhz(mhz, cx));
+                self.sensors.clone().into_any_element()
+            }
             // built only while open: a hidden page does no work
             Page::Performance => perf::render(
                 PerfState {

@@ -435,14 +435,14 @@ const IOCTL_DISK_GET_DRIVE_GEOMETRY_EX: u32 = 0x0007_00A0;
 const IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: u32 = 0x0056_0000;
 
 /// A device opened for queries only (no read or write right): enough for the IOCTLs here, and allowed unelevated.
-struct Device(HANDLE);
+pub(super) struct Device(HANDLE);
 
 impl Device {
-    fn open(path: &str) -> Option<Device> {
+    pub(super) fn open(path: &str) -> Option<Device> {
         Self::open_with(path, 0)
     }
 
-    fn open_with(path: &str, access: u32) -> Option<Device> {
+    pub(super) fn open_with(path: &str, access: u32) -> Option<Device> {
         unsafe {
             CreateFileW(
                 &HSTRING::from(path),
@@ -459,7 +459,7 @@ impl Device {
     }
 
     /// One IOCTL; the bytes it wrote.
-    fn ioctl(&self, code: u32, input: &[u8], out_len: usize) -> Option<Vec<u8>> {
+    pub(super) fn ioctl(&self, code: u32, input: &[u8], out_len: usize) -> Option<Vec<u8>> {
         let mut out = vec![0u8; out_len];
         let mut got = 0u32;
         unsafe {
@@ -660,28 +660,32 @@ const SERVICE_KEY: windows::Win32::Foundation::DEVPROPKEY = windows::Win32::Foun
 
 /// A device-interface member: its interface path and its device instance. The enumeration the driver
 /// lookup walks, one member at a time, so the caller can match on the device number itself.
-struct DiskInterface {
-    path: String,
+pub(super) struct DiskInterface {
+    pub(super) path: String,
     instance: u32,
 }
 
 /// Every disk device interface present, in enumeration order. Each member's detail buffer is sized from
 /// a first call that reports the required length, then read; a member that cannot be read is skipped.
 fn disk_interfaces() -> Vec<DiskInterface> {
+    interfaces(&windows::Win32::System::Ioctl::GUID_DEVINTERFACE_DISK)
+}
+
+/// The same for any device interface class (the battery sensors use it).
+pub(super) fn interfaces(class: &windows::core::GUID) -> Vec<DiskInterface> {
     use windows::Win32::Devices::DeviceAndDriverInstallation::{
         DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, SP_DEVICE_INTERFACE_DATA, SetupDiDestroyDeviceInfoList,
         SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW,
     };
-    use windows::Win32::System::Ioctl::GUID_DEVINTERFACE_DISK;
 
-    let Ok(set) = (unsafe { SetupDiGetClassDevsW(Some(&GUID_DEVINTERFACE_DISK), None, None, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE) }) else {
+    let Ok(set) = (unsafe { SetupDiGetClassDevsW(Some(class), None, None, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE) }) else {
         return Vec::new();
     };
     let mut out = Vec::new();
     for member in 0u32.. {
         let mut iface: SP_DEVICE_INTERFACE_DATA = unsafe { std::mem::zeroed() };
         iface.cbSize = std::mem::size_of::<SP_DEVICE_INTERFACE_DATA>() as u32;
-        if unsafe { SetupDiEnumDeviceInterfaces(set, None, &GUID_DEVINTERFACE_DISK, member, &mut iface) }.is_err() {
+        if unsafe { SetupDiEnumDeviceInterfaces(set, None, class, member, &mut iface) }.is_err() {
             break;
         }
         let mut needed = 0u32;
@@ -795,7 +799,7 @@ fn health_of(dev: &Device, path: &str, bus: u32, number: u32) -> Option<DiskHeal
     }
 }
 
-fn disks() -> Vec<Disk> {
+pub fn disks() -> Vec<Disk> {
     let system_letter = std::env::var("SystemDrive").ok().and_then(|s| s.chars().next()).map(|c| c.to_ascii_uppercase());
     // which disk each drive letter's volume lies on
     let mut letters: Vec<(char, Vec<u32>)> = Vec::new();

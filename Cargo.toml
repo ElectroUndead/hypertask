@@ -31,6 +31,7 @@ embed-resource = "3"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
+    "Wdk_Graphics_Direct3D",
     "Wdk_System_SystemInformation",
     "Wdk_System_Threading",
     "Win32_Devices_DeviceAndDriverInstallation",
@@ -54,6 +55,7 @@ windows = { version = "0.62", features = [
     "Win32_System_Environment",
     "Win32_System_IO",
     "Win32_System_Performance",
+    "Win32_System_Power",
     "Win32_System_Pipes",
     "Win32_System_ProcessStatus",
     "Win32_System_RestartManager",

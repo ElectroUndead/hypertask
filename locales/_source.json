@@ -1636,5 +1636,161 @@
   "key": "The {page} page isn't built yet",
   "tr": "The {page} page isn't built yet",
   "en": "The {page} page isn't built yet"
+ },
+ {
+  "id": "90817d38",
+  "key": "Sensors",
+  "tr": "Sensors",
+  "en": "Sensors"
+ },
+ {
+  "id": "b62b9fa8",
+  "key": "Graphics",
+  "tr": "Graphics",
+  "en": "Graphics"
+ },
+ {
+  "id": "d42b516c",
+  "key": "Drives",
+  "tr": "Drives",
+  "en": "Drives"
+ },
+ {
+  "id": "840ae12e",
+  "key": "Battery",
+  "tr": "Battery",
+  "en": "Battery"
+ },
+ {
+  "id": "e045ef67",
+  "key": "Processor",
+  "tr": "Processor",
+  "en": "Processor"
+ },
+ {
+  "id": "0b842512",
+  "key": "Fan",
+  "tr": "Fan",
+  "en": "Fan"
+ },
+ {
+  "id": "ed90e891",
+  "key": "Charge",
+  "tr": "Charge",
+  "en": "Charge"
+ },
+ {
+  "id": "a93a610f",
+  "key": "Power source",
+  "tr": "Power source",
+  "en": "Power source"
+ },
+ {
+  "id": "c749a5e6",
+  "key": "Power",
+  "tr": "Power",
+  "en": "Power"
+ },
+ {
+  "id": "123c3b05",
+  "key": "Voltage",
+  "tr": "Voltage",
+  "en": "Voltage"
+ },
+ {
+  "id": "64e86cbe",
+  "key": "Wear",
+  "tr": "Wear",
+  "en": "Wear"
+ },
+ {
+  "id": "08996688",
+  "key": "Charge cycles",
+  "tr": "Charge cycles",
+  "en": "Charge cycles"
+ },
+ {
+  "id": "02c08ad2",
+  "key": "Clock speed",
+  "tr": "Clock speed",
+  "en": "Clock speed"
+ },
+ {
+  "id": "8e02055d",
+  "key": "Not reported",
+  "tr": "Not reported",
+  "en": "Not reported"
+ },
+ {
+  "id": "c94d39a4",
+  "key": "This PC has no battery",
+  "tr": "This PC has no battery",
+  "en": "This PC has no battery"
+ },
+ {
+  "id": "d2f896e2",
+  "key": "needs a driver, not read",
+  "tr": "needs a driver, not read",
+  "en": "needs a driver, not read"
+ },
+ {
+  "id": "2bc4ae35",
+  "key": "Processor temperature",
+  "tr": "Processor temperature",
+  "en": "Processor temperature"
+ },
+ {
+  "id": "866c778e",
+  "key": "Fan speeds",
+  "tr": "Fan speeds",
+  "en": "Fan speeds"
+ },
+ {
+  "id": "2ad19ac2",
+  "key": "Voltages",
+  "tr": "Voltages",
+  "en": "Voltages"
+ },
+ {
+  "id": "41048996",
+  "key": "Not read",
+  "tr": "Not read",
+  "en": "Not read"
+ },
+ {
+  "id": "28e5de0b",
+  "key": "HyperTask never installs a driver, so these are left unread rather than guessed.",
+  "tr": "HyperTask never installs a driver, so these are left unread rather than guessed.",
+  "en": "HyperTask never installs a driver, so these are left unread rather than guessed."
+ },
+ {
+  "id": "c1764459",
+  "key": "On AC power",
+  "tr": "On AC power",
+  "en": "On AC power"
+ },
+ {
+  "id": "2838047d",
+  "key": "On battery",
+  "tr": "On battery",
+  "en": "On battery"
+ },
+ {
+  "id": "612cdfc5",
+  "key": "{w} W into the battery",
+  "tr": "{w} W into the battery",
+  "en": "{w} W into the battery"
+ },
+ {
+  "id": "f22edfda",
+  "key": "{w} W out of the battery",
+  "tr": "{w} W out of the battery",
+  "en": "{w} W out of the battery"
+ },
+ {
+  "id": "de9cb643",
+  "key": "{full} of {design} mWh",
+  "tr": "{full} of {design} mWh",
+  "en": "{full} of {design} mWh"
  }
 ]

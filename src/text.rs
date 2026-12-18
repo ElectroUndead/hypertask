@@ -1016,3 +1016,89 @@ pub fn startup_unreadable(why: &str) -> String {
 pub fn no_startup_match(query: &str) -> String {
     fill(t!("No startup apps match “{query}”"), &[("query", query)])
 }
+
+// Sensors
+pub fn tab_sensors() -> &'static str {
+    t!("Sensors")
+}
+pub fn sensor_graphics() -> &'static str {
+    t!("Graphics")
+}
+pub fn sensor_drives() -> &'static str {
+    t!("Drives")
+}
+pub fn sensor_battery() -> &'static str {
+    t!("Battery")
+}
+pub fn sensor_processor() -> &'static str {
+    t!("Processor")
+}
+pub fn sensor_temperature() -> &'static str {
+    t!("Temperature")
+}
+pub fn sensor_fan() -> &'static str {
+    t!("Fan")
+}
+pub fn sensor_charge() -> &'static str {
+    t!("Charge")
+}
+pub fn sensor_power_source() -> &'static str {
+    t!("Power source")
+}
+pub fn sensor_rate() -> &'static str {
+    t!("Power")
+}
+pub fn sensor_voltage() -> &'static str {
+    t!("Voltage")
+}
+pub fn sensor_capacity() -> &'static str {
+    t!("Capacity")
+}
+pub fn sensor_wear() -> &'static str {
+    t!("Wear")
+}
+pub fn sensor_cycles() -> &'static str {
+    t!("Charge cycles")
+}
+pub fn sensor_clock() -> &'static str {
+    t!("Clock speed")
+}
+pub fn sensor_not_reported() -> &'static str {
+    t!("Not reported")
+}
+pub fn sensor_no_battery() -> &'static str {
+    t!("This PC has no battery")
+}
+pub fn sensor_needs_driver() -> &'static str {
+    t!("needs a driver, not read")
+}
+pub fn sensor_cpu_temp() -> &'static str {
+    t!("Processor temperature")
+}
+pub fn sensor_fans() -> &'static str {
+    t!("Fan speeds")
+}
+pub fn sensor_voltages() -> &'static str {
+    t!("Voltages")
+}
+pub fn sensor_unread() -> &'static str {
+    t!("Not read")
+}
+pub fn sensor_no_drivers() -> &'static str {
+    t!("HyperTask never installs a driver, so these are left unread rather than guessed.")
+}
+pub fn sensor_on_ac() -> &'static str {
+    t!("On AC power")
+}
+pub fn sensor_on_battery() -> &'static str {
+    t!("On battery")
+}
+pub fn sensor_watts_in(w: &str) -> String {
+    fill(t!("{w} W into the battery"), &[("w", w)])
+}
+pub fn sensor_watts_out(w: &str) -> String {
+    fill(t!("{w} W out of the battery"), &[("w", w)])
+}
+pub fn sensor_capacity_of(full: &str, design: &str) -> String {
+    fill(t!("{full} of {design} mWh"), &[("full", full), ("design", design)])
+}

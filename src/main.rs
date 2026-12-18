@@ -23,6 +23,7 @@ mod look;
 mod motion;
 mod palette;
 mod perf;
+mod sensors;
 mod services;
 mod startup;
 mod skeleton;
