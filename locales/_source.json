@@ -1960,5 +1960,29 @@
   "key": "No connections match “{query}”",
   "tr": "No connections match “{query}”",
   "en": "No connections match “{query}”"
+ },
+ {
+  "id": "168b04be",
+  "key": "Freeze order",
+  "tr": "Freeze order",
+  "en": "Freeze order"
+ },
+ {
+  "id": "0c7694a2",
+  "key": "The rows stay where they are; their numbers keep changing",
+  "tr": "The rows stay where they are; their numbers keep changing",
+  "en": "The rows stay where they are; their numbers keep changing"
+ },
+ {
+  "id": "d0819545",
+  "key": "Freeze all",
+  "tr": "Freeze all",
+  "en": "Freeze all"
+ },
+ {
+  "id": "eafbd08c",
+  "key": "The numbers and the rows stand still until you press it again",
+  "tr": "The numbers and the rows stand still until you press it again",
+  "en": "The numbers and the rows stand still until you press it again"
  }
 ]

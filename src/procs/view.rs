@@ -96,6 +96,11 @@ pub struct OpenDevice(pub crate::app::Device);
 
 impl EventEmitter<OpenDevice> for ProcessesView {}
 
+/// The toolbar's "Freeze all" was pressed: the window stops the numbers and the rows (true) or lets them go (false).
+pub struct FreezeAll(pub bool);
+
+impl EventEmitter<FreezeAll> for ProcessesView {}
+
 /// What is being dragged while the inspector's edge is: nothing is shown for it, the width follows the pointer.
 #[derive(Clone)]
 struct EdgeDrag;
@@ -132,6 +137,8 @@ pub struct ProcessesView {
     /// The view switch's capsule, sliding to the chosen view and taking its width (inalterm's selection pill). The
     /// buttons' places are measured as they are drawn and read on the next frame.
     seg: Segment,
+    /// "Freeze all" is on, as the window last said (the window owns the pause; this only draws the button).
+    frozen_all: bool,
     /// The mode, sort and columns last announced with `ViewChanged`.
     announced: (ViewMode, Sort, ColumnSet),
     /// A frame for the movement of the rows is waiting on a timer; one is enough.
@@ -260,6 +267,7 @@ impl ProcessesView {
             elevated,
             look: None,
             seg: Segment::default(),
+            frozen_all: false,
             announced,
             frame_armed: false,
             drawer: drawer.clone(),
@@ -470,6 +478,25 @@ impl ProcessesView {
     }
 
     /// Rustyfiles' Animations setting: without it the rows jump to their places.
+    /// The window's "Freeze all" state, for the button.
+    pub fn set_frozen_all(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.frozen_all != on {
+            self.frozen_all = on;
+            cx.notify();
+        }
+    }
+
+    /// "Freeze order": the rows keep their places while their numbers go on changing; pressed again, the next refresh
+    /// sorts them (sliding) as usual.
+    fn toggle_order_frozen(&mut self, cx: &mut Context<Self>) {
+        self.table.update(cx, |t, cx| {
+            let d = t.delegate_mut();
+            d.order_frozen = !d.order_frozen;
+            cx.notify();
+        });
+        cx.notify();
+    }
+
     pub fn set_motion(&mut self, on: bool, cx: &mut Context<Self>) {
         self.seg.animate = on;
         self.table.update(cx, |t, _| {
@@ -1105,6 +1132,7 @@ impl Render for ProcessesView {
         let width = inspector::clamp_width(self.drawer.width, f32::from(window.viewport_size().width) - 176.0);
         let d = self.table.read(cx).delegate();
         let mode = d.view.mode;
+        let order_frozen = d.order_frozen;
         // a section's heading is not a process: it is never part of the selection
         let has_selection = !d.selection.is_empty();
         let multi = d.selection.is_multi();
@@ -1195,6 +1223,8 @@ impl Render for ProcessesView {
                         Input::new(&self.search)
                             .small()
                             .w(px(280.))
+                            // the box keeps its width; the buttons after it make way instead
+                            .flex_none()
                             .prefix(Icon::new(IconName::Search).small())
                             .cleanable(true),
                     )
@@ -1225,6 +1255,34 @@ impl Render for ProcessesView {
                                 .child(mode_button("mode-tree", text::mode_tree(), ViewMode::Tree)),
                         )
                     })
+                    // Two ways to make the list hold still (the user, 2026-12-18): the order only, or everything.
+                    .child(
+                        h_flex()
+                            .gap_0p5()
+                            .child(
+                                Button::new("freeze-order")
+                                    .icon(Icon::new(IconName::Info).path("icons/list-ordered.svg"))
+                                    .small()
+                                    .ghost()
+                                    .selected(order_frozen)
+                                    .tooltip(format!("{}: {}", text::freeze_order(), text::freeze_order_tip()))
+                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_order_frozen(cx))),
+                            )
+                            .child(
+                                Button::new("freeze-all")
+                                    .icon(Icon::new(IconName::Info).path("icons/snowflake.svg"))
+                                    .small()
+                                    .ghost()
+                                    .selected(self.frozen_all)
+                                    .tooltip(format!("{}: {}", text::freeze_all(), text::freeze_all_tip()))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let on = !this.frozen_all;
+                                        this.frozen_all = on;
+                                        cx.emit(FreezeAll(on));
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
                     // with several rows selected the bar is theirs: how many, and what to do with all of them
                     .when(multi, |bar| {
                         bar.child(

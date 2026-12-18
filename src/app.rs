@@ -30,7 +30,7 @@ use crate::perf::{self, PerfState};
 use crate::procs::columns::ColumnSet;
 use crate::procs::model::{Sort, SortKey, ViewMode};
 use crate::procs::strip::{self, Click, Hot, StripMode, StripState, Tile};
-use crate::procs::view::{Efficiency, InspectorChanged, OpenDevice, OpenLocation, ProcessesView, SearchOnline, ViewChanged};
+use crate::procs::view::{Efficiency, FreezeAll, InspectorChanged, OpenDevice, OpenLocation, ProcessesView, SearchOnline, ViewChanged};
 use crate::rail::{self, RailState};
 use crate::registry::{self, Command};
 use crate::snapshot::Snapshot;
@@ -228,6 +228,8 @@ pub struct TaskManager {
     /// The pages ignore new snapshots, so the numbers stand still while the user reads them. The histories keep
     /// being fed: the charts and the stored history have no hole when it ends.
     paused: bool,
+    /// "Freeze all" is on: the pause is the user's, and only pressing it again ends it.
+    frozen: bool,
     /// The rail shows icons only, by the user's choice.
     rail_collapsed: bool,
     /// One focus target per rail entry, in `Page::ALL` order.
@@ -426,6 +428,8 @@ impl TaskManager {
                 this.inspector = (ev.open, ev.width);
                 this.schedule_save(cx);
             }),
+            // the Processes toolbar's "Freeze all"
+            cx.subscribe(&processes, |this, _, ev: &FreezeAll, cx| this.set_frozen(ev.0, cx)),
             // a device on the inspector's "This PC" card
             cx.subscribe_in(&processes, window, |this, _, ev: &OpenDevice, window, cx| {
                 this.open_device(ev.0, window, cx);
@@ -438,7 +442,7 @@ impl TaskManager {
             }),
             // Ctrl released in another window is never seen here: the hold ends with the keyboard
             cx.observe_window_activation(window, |this, window, cx| {
-                if !window.is_window_active() && this.hold.lost_focus() {
+                if !window.is_window_active() && this.hold.lost_focus() && !this.frozen {
                     this.set_paused(false, cx);
                 }
             }),
@@ -503,6 +507,7 @@ impl TaskManager {
             hour: None,
             perf_focus: cx.focus_handle(),
             paused: false,
+            frozen: false,
             rail_collapsed: saved.rail_collapsed,
             rail_focus: Page::ALL.iter().map(|_| cx.focus_handle().tab_stop(true)).collect(),
             hold: HoldPause::default(),
@@ -529,6 +534,14 @@ impl TaskManager {
 
     /// Freezes the pages on their last snapshot, or lets them follow again. The next snapshot after a resume is at
     /// most a second away.
+    /// "Freeze all" (the Processes toolbar, the palette): the numbers and the rows stand still until it is pressed again;
+    /// unlike holding Ctrl, letting a key go or leaving the window does not end it.
+    pub fn set_frozen(&mut self, frozen: bool, cx: &mut Context<Self>) {
+        self.frozen = frozen;
+        self.processes.update(cx, |p, cx| p.set_frozen_all(frozen, cx));
+        self.set_paused(frozen, cx);
+    }
+
     pub fn set_paused(&mut self, paused: bool, cx: &mut Context<Self>) {
         if self.paused != paused {
             self.paused = paused;
@@ -559,7 +572,9 @@ impl TaskManager {
                 })
                 .detach();
             }
-            Hold::Resume => self.set_paused(false, cx),
+            // letting Ctrl go ends a hold, never a "Freeze all"
+            Hold::Resume if !self.frozen => self.set_paused(false, cx),
+            Hold::Resume => {}
         }
     }
 
@@ -719,8 +734,8 @@ impl TaskManager {
         match command {
             Command::Page(page) => self.open(page, window, cx),
             Command::TogglePause => {
-                let paused = !self.paused;
-                self.set_paused(paused, cx);
+                let frozen = !self.frozen;
+                self.set_frozen(frozen, cx);
             }
             Command::ToggleRail => self.toggle_rail(cx),
             Command::ToggleDetails => {
@@ -1083,7 +1098,8 @@ impl TaskManager {
             .children(rail_button)
             // the program's icon, the one the taskbar shows
             .child(img(logo()).size(px(16.)).flex_none())
-            .child(div().text_sm().child(text::app_name()));
+            // the name as rustyfiles writes its own: lower case, bold
+            .child(div().text_sm().font_weight(FontWeight::BOLD).child(text::app_wordmark()));
 
         let this = cx.entity().downgrade();
         let replacement = self.replacement.clone();
@@ -1329,6 +1345,9 @@ impl Render for TaskManager {
             .bg(p.window_bg)
             .text_color(p.text)
             .text_sm()
+            // every number in tabular digits: with a font such as Cal Sans the pair "7." is kerned so close that
+            // "37.3 MB" read as "373 MB" and "127.0.0.1" as "1270.0.1"; a task manager's numbers must read right
+            .font_features(text::tabular_digits())
             .child(
                 TitleBar::new()
                     .bg(p.titlebar_bg)

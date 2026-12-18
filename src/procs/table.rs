@@ -89,6 +89,9 @@ pub struct ProcTable {
     /// The order of the rows is held (a refresh would have reordered them under the pointer): the numbers update, the
     /// ranks do not.
     pub held: bool,
+    /// The user froze the rows' order: every refresh keeps them where they are, as when the pointer is busy on them;
+    /// the numbers still change.
+    pub order_frozen: bool,
     /// The rows on screen, as the table last told.
     visible: Range<usize>,
     /// Set from the window's look (`ProcessesView::set_look`).
@@ -115,6 +118,7 @@ impl ProcTable {
             anim: Animator::default(),
             pointer: Pointer::default(),
             held: false,
+            order_frozen: false,
             visible: 0..0,
             palette: Palette::dark(None),
             metrics: metric_colors(true),
@@ -160,7 +164,7 @@ impl ProcTable {
         if cause == Cause::Snapshot {
             let live: Vec<RowKey> = new.iter().map(|r| r.key.clone()).collect();
             if anim::survivors_reordered(&shown, &live) {
-                if self.reorder_allowed(now) {
+                if !self.order_frozen && self.reorder_allowed(now) {
                     spring = REORDER;
                 } else {
                     // the ranks stay as they are on screen; only the numbers change
@@ -1044,6 +1048,22 @@ mod tests {
         feed(&mut t, vec![p(1, 1.0), p(2, 5.0)], Cause::Snapshot);
         assert_eq!(pids(&t), vec![1, 2], "held: the pointer is on the selected row");
         assert!(t.held);
+    }
+
+    #[test]
+    fn a_frozen_order_keeps_the_rows_in_place_with_fresh_numbers() {
+        let mut t = table();
+        feed(&mut t, vec![p(1, 9.0), p(2, 5.0)], Cause::Reset);
+        t.order_frozen = true;
+        // the pointer is nowhere near the table, yet nothing moves; the numbers are the new ones
+        feed(&mut t, vec![p(1, 1.0), p(2, 5.0)], Cause::Snapshot);
+        assert_eq!(pids(&t), vec![1, 2]);
+        assert_eq!(t.rows[0].cpu, 1.0);
+        assert!(t.held);
+        // let go: the next refresh sorts them
+        t.order_frozen = false;
+        feed(&mut t, vec![p(1, 1.0), p(2, 5.0)], Cause::Snapshot);
+        assert_eq!(pids(&t), vec![2, 1]);
     }
 
     #[test]

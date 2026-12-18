@@ -329,4 +329,8 @@ pub const EN: &[(&str, &str)] = &[
     ("No connections found", "No connections found"),
     ("Could not read the connections: {why}", "Could not read the connections: {why}"),
     ("No connections match “{query}”", "No connections match “{query}”"),
+    ("Freeze order", "Freeze order"),
+    ("The rows stay where they are; their numbers keep changing", "The rows stay where they are; their numbers keep changing"),
+    ("Freeze all", "Freeze all"),
+    ("The numbers and the rows stand still until you press it again", "The numbers and the rows stand still until you press it again"),
 ];

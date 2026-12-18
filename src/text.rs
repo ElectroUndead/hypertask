@@ -7,6 +7,10 @@ use crate::win::process::Priority;
 pub fn app_name() -> &'static str {
     "HyperTask"
 }
+/// The name in the title bar, as rustyfiles writes its own there: lower case.
+pub fn app_wordmark() -> &'static str {
+    "hypertask"
+}
 
 // Pages
 pub fn tab_processes() -> &'static str {
@@ -1192,4 +1196,18 @@ pub fn connections_unreadable(why: &str) -> String {
 }
 pub fn no_connections_match(query: &str) -> String {
     fill(t!("No connections match “{query}”"), &[("query", query)])
+}
+
+// Freezing the Processes list (the user, 2026-12-18)
+pub fn freeze_order() -> &'static str {
+    t!("Freeze order")
+}
+pub fn freeze_order_tip() -> &'static str {
+    t!("The rows stay where they are; their numbers keep changing")
+}
+pub fn freeze_all() -> &'static str {
+    t!("Freeze all")
+}
+pub fn freeze_all_tip() -> &'static str {
+    t!("The numbers and the rows stand still until you press it again")
 }
