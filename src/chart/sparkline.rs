@@ -20,6 +20,9 @@ pub struct Series {
     /// How many points the chart's width holds: a full chart has this many, and a shorter history grows in from the
     /// right. A minute for the big charts (`POINTS`), half of it for a table cell's.
     pub span: usize,
+    /// The seconds each value stands for: 1, or more for an opened panel's hour thinned to the chart's width
+    /// (`perf::decimated`), so the thinned line still spans the whole hour.
+    pub bucket: usize,
 }
 
 /// How a chart is drawn, for the places it is used: the panels' plain line and fill, and the strip's tiles whose curve
@@ -158,6 +161,18 @@ fn moved(path: &Path<Pixels>, dx: f32, dy: f32) -> Path<Pixels> {
     path
 }
 
+/// Where drawn point `i` of `n` sits on a chart `w` wide spanning `span` seconds, each point standing for
+/// `bucket` seconds: the newest point sits a drawn step's `slide` share left of the right edge, so the line
+/// glides a step as points arrive. One drawn step is `bucket` seconds wide (`w * bucket / (span - 1)`), so a
+/// thinned drawing covers its span instead of only its newest third; the glide is `slide / bucket` of a
+/// drawn step, one second of the span. Pure, so the layout can be tested without a window: a full hour
+/// thinned must still land its first and last points on the chart's edges (within the sub-bucket rounding
+/// the thinning itself rounds the covered span by).
+fn point_x(i: usize, n: usize, w: f32, span: usize, bucket: usize, slide: f32) -> f32 {
+    let step = w * bucket as f32 / (span.max(2) - 1) as f32;
+    w - step * ((n - 1 - i) as f32 - slide / bucket as f32)
+}
+
 fn build(series: &Arc<Series>, (w, full_h): (f32, f32)) -> Option<Built> {
     let values = &series.values;
     let n = values.len();
@@ -169,12 +184,14 @@ fn build(series: &Arc<Series>, (w, full_h): (f32, f32)) -> Option<Built> {
     let inset = 1.0;
     let h = full_h - 2.0 * inset;
     let bottom = inset + h;
+    // the line moves one second's width per sample, whatever each drawn point stands for
     let step = w / (series.span.max(2) - 1) as f32;
+    let bucket = series.bucket.max(1);
     let points: Vec<(f32, f32)> = values
         .iter()
         .enumerate()
         .map(|(i, v)| {
-            let x = w - step * (n - 1 - i) as f32;
+            let x = point_x(i, n, w, series.span, bucket, 0.0);
             let share = if v.is_finite() { (v / max).clamp(0.0, 1.0) } else { 0.0 };
             (x, bottom - h * share)
         })
@@ -195,4 +212,41 @@ fn build(series: &Arc<Series>, (w, full_h): (f32, f32)) -> Option<Built> {
     area.close();
 
     Some(Built { series: series.clone(), size: (w, full_h), step, line: line.build().ok(), area: area.build().ok() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::point_x;
+
+    #[test]
+    fn a_thinned_hour_lands_on_both_edges() {
+        // 3,600 seconds thinned to about 1,200 drawn points: with the old one-second step the line
+        // filled only the right third of the chart and stopped lining up under the tooltip. Each
+        // drawn point stands for `bucket` seconds now, so the first point is at the left edge and the
+        // last at the right one, settled (slide 0) and gliding alike. The count is the one the real
+        // thinning makes: 3,600 points at bucket 3 give exactly 1,200, covering 3,597 of the 3,600
+        // seconds, so the first point sits within a drawn step of the left edge.
+        let (span, bucket) = (3_600usize, 3usize);
+        let n = span.div_ceil(bucket);
+        let w = 1_200.0f32;
+        let step = w * bucket as f32 / (span - 1) as f32;
+        assert!(
+            point_x(0, n, w, span, bucket, 0.0).abs() <= step,
+            "first point at {}, more than a step ({step}) from the left edge",
+            point_x(0, n, w, span, bucket, 0.0)
+        );
+        assert!((point_x(n - 1, n, w, span, bucket, 0.0) - w).abs() < 0.5, "last point off the right edge");
+        // one second of glide: slide shares a drawn step as slide / bucket, so just after a new point
+        // the newest sits one second (step / bucket) past the right edge, clipped, and settles onto it
+        assert!((point_x(n - 1, n, w, span, bucket, 1.0) - (w + step / bucket as f32)).abs() < 0.5);
+    }
+
+    #[test]
+    fn a_minute_chart_is_unchanged() {
+        // The sidebar's minute chart draws one point a second: first and last on the edges, as before.
+        let (span, n) = (60usize, 60usize);
+        let w = 176.0f32;
+        assert!((point_x(0, n, w, span, 1, 0.0) - 0.0).abs() < 0.5);
+        assert!((point_x(n - 1, n, w, span, 1, 0.0) - w).abs() < 0.5);
+    }
 }

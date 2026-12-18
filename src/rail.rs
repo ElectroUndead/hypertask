@@ -46,6 +46,11 @@ pub struct RailState<'a> {
     pub toggle: bool,
     /// One per page, in `Page::ALL` order.
     pub focus: &'a [FocusHandle],
+    /// The Task Manager replacement's state (see `win::replace`); `None` until the first background read lands, and
+    /// the rows are then not drawn rather than guessed.
+    pub replacement: Option<&'a crate::win::replace::Replacement>,
+    /// The shortcut key that opens HyperTask, as "Ctrl+Alt+T"; `None` when there is none.
+    pub shortcut: Option<&'a str>,
 }
 
 /// rustyfiles' selection pill (`theme::selection_pill_joined` there): a short accent bar at the left edge of the
@@ -138,6 +143,102 @@ fn elevation(state: &RailState, look: &Look, cx: &mut Context<TaskManager>) -> O
     )
 }
 
+/// One row of the rail's foot: an icon and a label, or the icon alone with the label as its tooltip while the rail
+/// is narrow.
+fn foot_row(
+    id: &'static str,
+    icon: &'static str,
+    label: SharedString,
+    state: &RailState,
+    look: &Look,
+    on_click: impl Fn(&mut TaskManager, &mut Window, &mut Context<TaskManager>) + 'static,
+    cx: &mut Context<TaskManager>,
+) -> AnyElement {
+    let p = &look.palette;
+    let icons_only = state.mode != Mode::Expanded;
+    let ring = ring(look);
+    let tip = label.clone();
+    h_flex()
+        .id(id)
+        .gap_2()
+        .px_3()
+        .py_2()
+        .rounded_md()
+        .text_xs()
+        .text_color(p.text_secondary)
+        .cursor_pointer()
+        .border_2()
+        .border_color(transparent_black())
+        .when(icons_only, |el| el.justify_center())
+        .focus_visible(move |s| s.border_color(ring))
+        .hover(|s| s.bg(p.hover))
+        .child(Icon::new(IconName::Info).path(icon).small())
+        .when(!icons_only, |el| el.child(div().flex_1().min_w_0().child(label)))
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .on_click(cx.listener(move |this, _, window, cx| on_click(this, window, cx)))
+        .into_any_element()
+}
+
+/// The Task Manager replacement rows (gelenmedya/hypertask#1): while HyperTask replaces Windows' Task Manager the
+/// row offers to restore it; while another program owns the replacement a line says so and nothing is changed;
+/// otherwise it offers the replacement. The real Task Manager can be opened past the value in every case.
+fn replacement_rows(state: &RailState, look: &Look, cx: &mut Context<TaskManager>) -> Vec<AnyElement> {
+    use crate::win::replace::Replacement;
+    let Some(replacement) = state.replacement else { return Vec::new() };
+    let toggle = |this: &mut TaskManager, window: &mut Window, cx: &mut Context<TaskManager>| {
+        this.toggle_task_manager_replacement(window, cx)
+    };
+    let first = match replacement {
+        Replacement::Ours { .. } => Some(foot_row(
+            "restore-task-manager",
+            "icons/check.svg",
+            text::restore_task_manager().into(),
+            state,
+            look,
+            toggle,
+            cx,
+        )),
+        Replacement::Windows => Some(foot_row(
+            "replace-task-manager",
+            "icons/shield.svg",
+            text::replace_task_manager().into(),
+            state,
+            look,
+            toggle,
+            cx,
+        )),
+        // only a line, and only where there is room for one
+        Replacement::Other { value } => (state.mode == Mode::Expanded).then(|| {
+            div()
+                .px_3()
+                .py_2()
+                .text_xs()
+                .text_color(look.palette.text_tertiary)
+                .child(text::replacement_other(value))
+                .into_any_element()
+        }),
+    };
+    let open_real = foot_row(
+        "open-windows-task-manager",
+        "icons/external-link.svg",
+        text::open_windows_task_manager().into(),
+        state,
+        look,
+        |this, window, cx| this.open_windows_task_manager(window, cx),
+        cx,
+    );
+    first.into_iter().chain(Some(open_real)).collect()
+}
+
+/// The shortcut key (issue 1): what it is, and a click to set or change it.
+fn shortcut_row(state: &RailState, look: &Look, cx: &mut Context<TaskManager>) -> AnyElement {
+    let label: SharedString = match state.shortcut {
+        Some(key) => text::shortcut_key_is(key).into(),
+        None => text::shortcut_key().into(),
+    };
+    foot_row("shortcut-key", "icons/keyboard.svg", label, state, look, |this, window, cx| this.open_shortcut_dialog(window, cx), cx)
+}
+
 /// The button at the rail's top that switches between names and icons only.
 fn toggle(state: &RailState, look: &Look, cx: &mut Context<TaskManager>) -> AnyElement {
     let p = &look.palette;
@@ -176,6 +277,8 @@ pub fn render(state: RailState, look: &Look, cx: &mut Context<TaskManager>) -> A
         .map(|(i, page)| nav_item(page, i + 1, &state, look, cx))
         .collect::<Vec<_>>();
     let elevate = elevation(&state, look, cx);
+    let replacement = replacement_rows(&state, look, cx);
+    let shortcut = shortcut_row(&state, look, cx);
     match state.mode {
         Mode::Bottom => h_flex()
             .w_full()
@@ -188,6 +291,8 @@ pub fn render(state: RailState, look: &Look, cx: &mut Context<TaskManager>) -> A
             .border_t_1()
             .border_color(p.divider)
             .children(items)
+            .children(replacement)
+            .child(shortcut)
             .children(elevate)
             .into_any_element(),
         mode => {
@@ -204,6 +309,8 @@ pub fn render(state: RailState, look: &Look, cx: &mut Context<TaskManager>) -> A
                 .children(toggle)
                 .children(items)
                 .child(div().flex_1())
+                .children(replacement)
+                .child(shortcut)
                 .children(elevate)
                 .into_any_element()
         }

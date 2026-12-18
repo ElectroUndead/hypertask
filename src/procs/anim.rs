@@ -303,6 +303,7 @@ mod tests {
             expandable: false,
             expanded: false,
             members: 1,
+            leak: None,
         }
     }
 

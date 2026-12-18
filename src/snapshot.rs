@@ -49,6 +49,22 @@ pub struct ProcInfo {
     pub threads: u32,
     /// The scheduler's base priority: 4 idle, 6 below normal, 8 normal, 10 above normal, 13 high, 24 real-time.
     pub base_priority: i32,
+    /// The process looks like it is leaking something (see `leaks`): shown as a warning sign, never hidden.
+    pub leak: Option<LeakKind>,
+}
+
+/// What a process appears to be leaking. A hint from the collector's observation, not a diagnosis: the table
+/// marks it and says why, and leaves the ending to the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeakKind {
+    /// Its handle count is far beyond normal, seen at once.
+    ExtremeHandles,
+    /// Its handle floor kept rising over ten minutes.
+    Handles,
+    /// It has accumulated an unusual number of live child processes.
+    Children,
+    /// One of several idle leftovers of a program whose parent is gone.
+    Orphans,
 }
 
 impl ProcInfo {

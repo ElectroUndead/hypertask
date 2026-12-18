@@ -32,25 +32,36 @@ pub fn init(arg: Option<&str>) {
     let table = code.and_then(|c| LOCALES.iter().find(|l| l.0 == c)).and_then(|l| parse(l.1));
     // English and Turkish (whose texts are English for now) keep the decimal point their texts are written with.
     let decimal_comma = table.is_some() && uses_decimal_comma(&tag);
+    let _ = ACTIVE_TAG.set(tag);
     let _ = ACTIVE.set(Active { table, decimal_comma });
 }
 
 /// The locale file for a language tag: the exact tag ("pt-BR"), then the language alone ("ru" for "ru-RU"). `None` is
-/// English. Turkish has no file: its texts are still the English keys.
+/// English. Turkish has no file: its texts are still the English keys. Chinese has two scripts: a tag like
+/// "zh-TW" (Windows' for Traditional Chinese) picks "zh-Hant", the rest ("zh-CN", "zh-Hans") "zh-Hans", as
+/// rustyfiles' own `match_tag` does, since it starts this add-on with its locale code ("zh-Hans"/"zh-Hant").
 fn match_tag(tag: &str) -> Option<&'static str> {
     let lower = tag.to_ascii_lowercase();
     let lang = lower.split(['-', '_']).next().unwrap_or("");
     if lang == "en" || lang == "tr" {
         return None;
     }
+    let pick = |code: &str| LOCALES.iter().find(|l| l.0.eq_ignore_ascii_case(code)).map(|l| l.0);
+    // exact tag first ("pt-BR", "zh-Hans")
+    if let Some(code) = pick(tag) {
+        return Some(code);
+    }
+    // Chinese: the script decides, not the region (as in rustyfiles' `match_tag`); "_" separators count too.
+    if lang == "zh" {
+        let hant = ["-tw", "-hk", "-mo", "-hant"].iter().any(|s| lower.contains(s))
+            || ["_tw", "_hk", "_mo", "_hant"].iter().any(|s| lower.contains(s));
+        if let Some(code) = pick(if hant { "zh-Hant" } else { "zh-Hans" }) {
+            return Some(code);
+        }
+    }
     LOCALES
         .iter()
-        .find(|l| l.0.eq_ignore_ascii_case(tag))
-        .or_else(|| {
-            LOCALES
-                .iter()
-                .find(|l| l.0.split('-').next().is_some_and(|p| p.eq_ignore_ascii_case(lang)))
-        })
+        .find(|l| l.0.split('-').next().is_some_and(|p| p.eq_ignore_ascii_case(lang)))
         .map(|l| l.0)
 }
 
@@ -75,6 +86,15 @@ fn system_tag() -> Option<String> {
     let mut buf = [0u16; 85];
     let n = unsafe { LCIDToLocaleName(GetUserDefaultUILanguage() as u32, Some(&mut buf), 0) };
     (n > 1).then(|| String::from_utf16_lossy(&buf[..n as usize - 1]))
+}
+
+/// The language of this run, for handing on to a helper process: the `--lang` value it was started with,
+/// or the Windows tag it fell back to. Stored at `init` so the elevated helper speaks the user's language.
+static ACTIVE_TAG: OnceLock<String> = OnceLock::new();
+
+/// The tag `init` settled on (see `ACTIVE_TAG`).
+pub fn active_tag() -> String {
+    ACTIVE_TAG.get().cloned().unwrap_or_else(|| "en".to_string())
 }
 
 /// Languages that write a decimal point; the rest of those HyperTask can be shown in use a comma.
@@ -191,10 +211,28 @@ mod tests {
     fn tags_pick_the_locale_file() {
         assert_eq!(match_tag("ru-RU"), Some("ru-RU"));
         assert_eq!(match_tag("ru"), Some("ru-RU"));
+        assert_eq!(match_tag("vi-VN"), Some("vi-VN"));
+        assert_eq!(match_tag("vi"), Some("vi-VN"));
         assert_eq!(match_tag("en-US"), None);
         assert_eq!(match_tag("tr"), None);
         assert_eq!(match_tag("xx-YY"), None);
         assert!(uses_decimal_comma("ru-RU") && !uses_decimal_comma("en-GB"));
+        assert!(uses_decimal_comma("vi-VN"));
+    }
+
+    #[test]
+    fn chinese_tags_pick_the_script() {
+        // rustyfiles starts the add-on with its own codes ("zh-Hans"/"zh-Hant"); Windows' tags are regions.
+        assert_eq!(match_tag("zh-Hans"), Some("zh-Hans"));
+        assert_eq!(match_tag("zh-Hant"), Some("zh-Hant"));
+        assert_eq!(match_tag("zh-CN"), Some("zh-Hans"));
+        assert_eq!(match_tag("zh-SG"), Some("zh-Hans"));
+        assert_eq!(match_tag("zh"), Some("zh-Hans"));
+        assert_eq!(match_tag("zh-TW"), Some("zh-Hant"));
+        assert_eq!(match_tag("zh-HK"), Some("zh-Hant"));
+        assert_eq!(match_tag("zh-MO"), Some("zh-Hant"));
+        assert_eq!(match_tag("zh_tw"), Some("zh-Hant"));
+        assert!(!uses_decimal_comma("zh-CN") && !uses_decimal_comma("zh-TW"));
     }
 
     #[test]

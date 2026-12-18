@@ -10,9 +10,9 @@ use windows::Win32::Foundation::{
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{GetTokenInformation, LookupAccountSidW, SID_NAME_USE, TOKEN_QUERY, TOKEN_USER, TokenUser};
 use windows::Win32::System::Threading::{
-    ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcessId, GetProcessTimes, HIGH_PRIORITY_CLASS,
-    IsProcessCritical, OpenProcess, OpenProcessToken, PROCESS_CREATION_FLAGS,
+    GetCurrentProcessId, GetProcessTimes, IsProcessCritical, OpenProcess, OpenProcessToken,
     GetProcessInformation, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, PROCESS_ACCESS_RIGHTS,
+    ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS, PROCESS_CREATION_FLAGS,
     PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_INFORMATION,
     PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_SET_INFORMATION, PROCESS_TERMINATE, ProcessPowerThrottling, SetPriorityClass, SetProcessInformation,
@@ -418,6 +418,39 @@ mod tests {
                 Err(KillError::Protected)
             );
         }
+    }
+
+    fn priority_roundtrip(pid: u32) -> Result<(), KillError> {
+        use windows::Win32::System::Threading::GetPriorityClass;
+        let h = open_with(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+        let (mut created, mut exited, mut kernel, mut user) = Default::default();
+        unsafe { GetProcessTimes(h.0, &mut created, &mut exited, &mut kernel, &mut user) }.unwrap();
+        let key = ProcKey {
+            pid,
+            start_time: filetime_ticks(created),
+        };
+        set_priority(key, Priority::BelowNormal)?;
+        assert_eq!(unsafe { GetPriorityClass(h.0) }, BELOW_NORMAL_PRIORITY_CLASS.0);
+        set_priority(key, Priority::Normal)?;
+        assert_eq!(unsafe { GetPriorityClass(h.0) }, NORMAL_PRIORITY_CLASS.0);
+        // a wrong start time is still PID reuse, never an applied change
+        assert_eq!(
+            set_priority(ProcKey { start_time: 1, ..key }, Priority::High),
+            Err(KillError::Reused)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn priority_is_applied_to_a_real_process() {
+        let mut child = std::process::Command::new("cmd")
+            .args(["/c", "ping -n 30 127.0.0.1 >nul"])
+            .spawn()
+            .unwrap();
+        let result = priority_roundtrip(child.id());
+        child.kill().unwrap();
+        let _ = child.wait();
+        result.unwrap();
     }
 
     #[test]

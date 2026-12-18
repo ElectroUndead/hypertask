@@ -196,6 +196,8 @@ pub struct TaskManager {
     hot: [Hot; 5],
     /// The Performance panel shown open (full width, with details).
     expanded: Option<Device>,
+    /// The opened panel's hour, built with the readings once per sample.
+    hour: Option<perf::Hour>,
     perf_focus: FocusHandle,
     /// The pages ignore new snapshots, so the numbers stand still while the user reads them. The histories keep
     /// being fed: the charts and the stored history have no hole when it ends.
@@ -225,6 +227,11 @@ pub struct TaskManager {
     /// A redraw for the skeleton's or the stall's moment is waiting on a timer.
     wait_armed: bool,
     _subs: Vec<Subscription>,
+    /// HyperTask's Start menu shortcut and its key (issue 1); `None` until it has been read.
+    shortcut: Option<crate::win::shortcut::State>,
+    /// The Task Manager replacement's state, read once in the background at start and after each toggle
+    /// (gelenmedya/hypertask#1): the registry is never read on the UI thread, let alone every frame.
+    replacement: Option<crate::win::replace::Replacement>,
 }
 
 impl TaskManager {
@@ -271,6 +278,34 @@ impl TaskManager {
         services.update(cx, |s, cx| s.set_shown(page == Page::Services, cx));
 
         // the firmware table and the graphics adapters take a moment to read: never on the UI thread
+        // the Start menu shortcut: pointed at this copy when an update moved the add-on, then read for the sidebar
+        let shortcut = crate::blocking::run("hypertask-shortcut", || {
+            if let Err(e) = crate::win::shortcut::repair() {
+                log::warn!("could not repair the Start menu shortcut: {e:#}");
+            }
+            crate::win::shortcut::state()
+        });
+        cx.spawn(async move |this, cx| match shortcut.await {
+            Some(Ok(state)) => {
+                let _ = this.update(cx, |this, cx| this.set_shortcut(state, cx));
+            }
+            Some(Err(e)) => log::warn!("could not read the Start menu shortcut: {e:#}"),
+            None => {}
+        })
+        .detach();
+
+        // the Task Manager replacement: read once in the background, kept in a field, never per frame
+        let replacement = crate::blocking::run("hypertask-ifeo-read", crate::win::replace::replacement);
+        cx.spawn(async move |this, cx| {
+            if let Some(r) = replacement.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.replacement = Some(r);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+
         let hardware = crate::blocking::run("hypertask-hardware", crate::win::hwinfo::read);
         cx.spawn(async move |this, cx| {
             if let Some(hw) = hardware.await {
@@ -287,7 +322,7 @@ impl TaskManager {
         .detach();
 
         let mut snapshots = collector::spawn();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             while let Some(snap) = snapshots.next().await {
                 let alive = this.update(cx, |this, cx| {
                     this.histories.push(&snap);
@@ -421,6 +456,7 @@ impl TaskManager {
             strip_caches: Tile::ALL.iter().map(|t| (*t, PathCache::default())).collect(),
             hot: Default::default(),
             expanded: None,
+            hour: None,
             perf_focus: cx.focus_handle(),
             paused: false,
             rail_collapsed: saved.rail_collapsed,
@@ -436,6 +472,8 @@ impl TaskManager {
             palette_sub: None,
             born: Instant::now(),
             wait_armed: false,
+            shortcut: None,
+            replacement: None,
             _subs: subs,
         };
         // the charts show "—" from the first frame, before any snapshot
@@ -691,6 +729,7 @@ impl TaskManager {
     /// The Performance page with the device's panel open.
     pub fn open_device(&mut self, device: Device, window: &mut Window, cx: &mut Context<Self>) {
         self.expanded = Some(device);
+        self.hour = perf::Hour::of(&self.histories, device);
         self.open(Page::Performance, window, cx);
     }
 
@@ -708,6 +747,7 @@ impl TaskManager {
 
     pub fn toggle_panel(&mut self, device: Device, window: &mut Window, cx: &mut Context<Self>) {
         self.expanded = (self.expanded != Some(device)).then_some(device);
+        self.hour = self.expanded.and_then(|d| perf::Hour::of(&self.histories, d));
         // Esc closes the open panel: the page needs the keyboard focus for that
         window.focus(&self.perf_focus, cx);
         cx.notify();
@@ -715,6 +755,7 @@ impl TaskManager {
 
     pub fn collapse_panel(&mut self, cx: &mut Context<Self>) {
         self.expanded = None;
+        self.hour = None;
         cx.notify();
     }
 
@@ -742,6 +783,7 @@ impl TaskManager {
     fn rebuild_readings(&mut self) {
         let devices = devices(self.last.as_deref());
         self.readings = devices.iter().map(|&d| (d, self.histories.reading(d))).collect();
+        self.hour = self.expanded.and_then(|d| perf::Hour::of(&self.histories, d));
         // a disk taken out leaves its caches behind otherwise
         self.panel_caches.retain(|d, _| devices.contains(d));
         for &d in &devices {
@@ -781,6 +823,27 @@ impl TaskManager {
         }
     }
 
+    pub fn set_shortcut(&mut self, state: crate::win::shortcut::State, cx: &mut Context<Self>) {
+        self.shortcut = Some(state);
+        cx.notify();
+    }
+
+    /// The dialog that records the shortcut key, starting from the key the Start menu shortcut has now.
+    pub fn open_shortcut_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let saved = match &self.shortcut {
+            Some(crate::win::shortcut::State::Ours(key)) => *key,
+            _ => None,
+        };
+        let owner = cx.entity().downgrade();
+        let dialog = cx.new(|cx| crate::shortcut::ShortcutDialog::new(saved, owner, cx));
+        let content = dialog.clone();
+        window.open_dialog(cx, move |d, _, _| d.title(text::shortcut_key()).w(px(440.)).child(content.clone()));
+        // after the dialog has taken focus for itself, so the keys pressed next go to the recorder
+        dialog.update(cx, |d, cx| d.focus(window, cx));
+    }
+
+    /// The sidebar's elevation row: starts this program again elevated and quits this window when the start
+    /// succeeded (the shared elevated helper in `win::elevate`).
     pub fn relaunch_elevated(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let job = crate::blocking::run("hypertask-elevate", crate::win::shell::relaunch_elevated);
         cx.spawn_in(window, async move |_, cx| {
@@ -790,6 +853,105 @@ impl TaskManager {
                     cx.quit();
                 } else {
                     window.push_notification(Notification::warning(text::elevation_cancelled()), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The sidebar's Task Manager replacement row (gelenmedya/hypertask#1): confirms first, because the change
+    /// is system-wide and needs administrator rights, then runs the elevated helper (`crate::elevate`) on a
+    /// background thread and reports how it ended. The state shown comes from the field (`self.replacement`),
+    /// re-read in the background after the toggle settles — a declined prompt or a refused write shows the
+    /// truth again rather than a remembered guess, and the registry is never read on the UI thread.
+    pub fn toggle_task_manager_replacement(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (enable, title) = match &self.replacement {
+            Some(crate::win::replace::Replacement::Ours { .. }) => (false, text::confirm_restore_task_manager()),
+            Some(crate::win::replace::Replacement::Other { value }) => {
+                let value = value.clone();
+                window.push_notification(Notification::warning(text::replacement_other(&value)), cx);
+                return;
+            }
+            Some(crate::win::replace::Replacement::Windows) => (true, text::confirm_replace_task_manager()),
+            // not read yet (or the read failed): nothing honest to offer yet
+            None => return,
+        };
+        let title: SharedString = title.into();
+        let lang = crate::i18n::active_tag();
+        let theme = self.sources.rf.theme.code().to_string();
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            let lang = lang.clone();
+            let theme = theme.clone();
+            alert
+                .title(title.clone())
+                .show_cancel(true)
+                .cancel_text(text::cancel())
+                .on_ok(move |_, window, cx| {
+                    let lang = lang.clone();
+                    let theme = theme.clone();
+                    let job = crate::blocking::run("hypertask-replace", move || {
+                        let toggle = if enable { crate::elevate::Toggle::Replace } else { crate::elevate::Toggle::Restore };
+                        crate::elevate::run_toggle(toggle, Some(&lang), Some(&theme))
+                    });
+                    let _ = this.update(cx, |_this, cx| {
+                        cx.spawn_in(window, async move |this, cx| {
+                            let outcome = job.await.unwrap_or(crate::elevate::Outcome::Declined);
+                            // whatever the helper reported, read the registry's truth back in the background
+                            let fresh = crate::blocking::run("hypertask-ifeo-read", crate::win::replace::replacement);
+                            let state = fresh.await;
+                            let _ = cx.update(|window, cx| {
+                                if let Some(state) = state {
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.replacement = Some(state);
+                                        cx.notify();
+                                    });
+                                }
+                                match outcome {
+                                    crate::elevate::Outcome::Done => {
+                                        let note = if enable {
+                                            Notification::success(text::task_manager_replaced())
+                                        } else {
+                                            Notification::success(text::task_manager_restored())
+                                        };
+                                        window.push_notification(note, cx);
+                                    }
+                                    crate::elevate::Outcome::Declined => {
+                                        window.push_notification(Notification::warning(text::replacement_cancelled()), cx);
+                                    }
+                                    crate::elevate::Outcome::Refused => {
+                                        window.push_notification(Notification::error(text::replacement_failed()), cx);
+                                    }
+                                }
+                            });
+                        })
+                        .detach();
+                    });
+                    true
+                })
+        });
+    }
+
+    /// The sidebar's "Open Windows Task Manager" row: starts the real Task Manager past the IFEO value
+    /// (`win::shell::open_windows_task_manager`), in the background, and reports a failure as a toast. For
+    /// an administrator account running unelevated that start is refused with `ERROR_ELEVATION_REQUIRED`,
+    /// and `win::shell` falls back to the elevated helper (`--open-task-manager`) behind the usual UAC
+    /// prompt. Taken from #14, which does the same replacement; this PR folds it in so #14 can close in
+    /// favour of it.
+    pub fn open_windows_task_manager(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let job =
+            crate::blocking::run("hypertask-win-taskmgr", crate::win::shell::open_windows_task_manager);
+        cx.spawn_in(window, async move |_, cx| {
+            let Some(Err(why)) = job.await else { return };
+            let _ = cx.update(|window, cx| match why {
+                // Declining the UAC prompt changed nothing: say it was not opened, not that a change
+                // was cancelled.
+                crate::win::shell::OpenError::Declined => {
+                    window.push_notification(Notification::warning(text::taskmgr_not_opened()), cx);
+                }
+                crate::win::shell::OpenError::Failed(why) => {
+                    window.push_notification(Notification::error(text::open_taskmgr_failed(&why)), cx);
                 }
             });
         })
@@ -894,6 +1056,7 @@ impl Render for TaskManager {
                     hardware: self.hardware.as_deref(),
                     snap: self.last.as_deref(),
                     expanded: self.expanded,
+                    hour: self.hour.as_ref(),
                     first_data,
                     sheen: crate::skeleton::phase_now(motion),
                 },
@@ -905,6 +1068,10 @@ impl Render for TaskManager {
         };
         let width = f32::from(window.viewport_size().width);
         let rail_mode = rail::mode(width, self.rail_collapsed);
+        let shortcut_label = match &self.shortcut {
+            Some(crate::win::shortcut::State::Ours(Some(key))) => Some(key.label()),
+            _ => None,
+        };
         let rail = rail::render(
             RailState {
                 page: self.page,
@@ -912,6 +1079,8 @@ impl Render for TaskManager {
                 elevated: self.elevated,
                 toggle: width >= rail::COLLAPSE_BELOW,
                 focus: &self.rail_focus,
+                replacement: self.replacement.as_ref(),
+                shortcut: shortcut_label.as_deref(),
             },
             &look,
             cx,

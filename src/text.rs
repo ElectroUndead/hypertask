@@ -154,6 +154,27 @@ pub fn disk_label(n: u32, letters: &[char]) -> String {
 pub fn adapter() -> &'static str {
     t!("Adapter")
 }
+pub fn disk_health() -> &'static str {
+    t!("Health")
+}
+pub fn disk_healthy() -> &'static str {
+    t!("Healthy")
+}
+pub fn disk_failing() -> &'static str {
+    t!("Failing")
+}
+pub fn temperature() -> &'static str {
+    t!("Temperature")
+}
+pub fn disk_wear_used() -> &'static str {
+    t!("Percentage used")
+}
+pub fn disk_spare() -> &'static str {
+    t!("Available spare")
+}
+pub fn disk_reallocated() -> &'static str {
+    t!("Reallocated sectors")
+}
 pub fn ipv4_address() -> &'static str {
     t!("IPv4 address")
 }
@@ -184,7 +205,12 @@ pub fn detail(label: &str, value: &str) -> String {
 
 /// A chart point's age in the tooltip: "−12 s".
 pub fn seconds_ago(n: usize) -> String {
-    fill(t!("−{n} s"), &[("n", &n.to_string())])
+    if n >= 90 {
+        let m = n / 60;
+        fill(t!("−{m} min"), &[("m", &m.to_string())])
+    } else {
+        fill(t!("−{n} s"), &[("n", &n.to_string())])
+    }
 }
 
 // Elevation
@@ -262,6 +288,16 @@ pub fn col_io() -> &'static str {
 pub fn col_io_tooltip() -> &'static str {
     t!("Reads and writes per second through files, devices and pipes: not only the disk")
 }
+/// Why a process row carries the warning sign: what the collector suspects it is leaking.
+pub fn leak_tooltip(kind: crate::snapshot::LeakKind) -> &'static str {
+    use crate::snapshot::LeakKind;
+    match kind {
+        LeakKind::ExtremeHandles => t!("Possible leak: an unusual number of open handles"),
+        LeakKind::Handles => t!("Possible leak: handles keep growing"),
+        LeakKind::Children => t!("Possible leak: many child processes"),
+        LeakKind::Orphans => t!("Possible leak: idle leftovers"),
+    }
+}
 pub fn col_gpu() -> &'static str {
     t!("GPU")
 }
@@ -320,6 +356,30 @@ pub fn end_app() -> &'static str {
 
 pub fn efficiency_mode() -> &'static str {
     t!("Efficiency mode")
+}
+pub fn rule_efficiency() -> &'static str {
+    t!("Always use efficiency mode for this app")
+}
+pub fn rule_removal_note() -> &'static str {
+    t!("Removing a rule does not undo what it set on a running process")
+}
+pub fn priority_idle() -> &'static str {
+    t!("Idle")
+}
+pub fn priority_below_normal() -> &'static str {
+    t!("Below normal")
+}
+pub fn priority_normal() -> &'static str {
+    t!("Normal")
+}
+pub fn priority_above_normal() -> &'static str {
+    t!("Above normal")
+}
+pub fn priority_high() -> &'static str {
+    t!("High")
+}
+pub fn rules_failed(why: &str) -> String {
+    fill(t!("Saving the rule failed: {why}"), &[("why", why)])
 }
 pub fn search_online() -> &'static str {
     t!("Search online")
@@ -420,6 +480,56 @@ pub fn service_did_not_stop() -> &'static str {
     t!("the service did not stop within 30 seconds")
 }
 
+// The Task Manager replacement (gelenmedya/hypertask#1): HyperTask in place of Windows' Task Manager for
+// Ctrl+Shift+Esc and every other `taskmgr` start. The registry write needs administrator rights, so enabling
+// and disabling both ask through the UAC prompt; the state shown is read live, never a stored guess.
+pub fn replace_task_manager() -> &'static str {
+    t!("Replace Task Manager")
+}
+/// The sidebar entry while the replacement is on: clicking it restores Windows' Task Manager.
+pub fn restore_task_manager() -> &'static str {
+    t!("Restore Task Manager")
+}
+pub fn confirm_replace_task_manager() -> &'static str {
+    t!("Replace Windows' Task Manager with HyperTask? Ctrl+Shift+Esc and every other Task Manager start will open HyperTask instead. Windows will ask for administrator permission. You can restore the default any time from HyperTask.")
+}
+pub fn confirm_restore_task_manager() -> &'static str {
+    t!("Restore Windows' Task Manager? Ctrl+Shift+Esc will open Windows' Task Manager again. Windows will ask for administrator permission.")
+}
+pub fn task_manager_replaced() -> &'static str {
+    t!("HyperTask now opens in place of Windows' Task Manager")
+}
+pub fn task_manager_restored() -> &'static str {
+    t!("Windows' Task Manager is restored")
+}
+/// The declined-prompt outcome, for either direction.
+pub fn replacement_cancelled() -> &'static str {
+    t!("The change was cancelled: Windows' Task Manager is unchanged")
+}
+/// Another program (Process Explorer, a debugger) already owns the replacement: offered, never overwritten.
+pub fn replacement_other(value: &str) -> String {
+    fill(t!("Another program already replaces Task Manager ({value}): HyperTask won't overwrite it"), &[("value", value)])
+}
+pub fn replacement_failed() -> &'static str {
+    t!("The Task Manager replacement could not be changed")
+}
+pub fn open_windows_task_manager() -> &'static str {
+    t!("Open Windows Task Manager")
+}
+pub fn open_taskmgr_failed(why: &str) -> String {
+    fill(t!("Could not open Windows Task Manager: {why}."), &[("why", why)])
+}
+/// The elevated helper ran but could not start the real Task Manager (the elevation fallback in
+/// `win::shell`): the start itself, not the prompt, is what failed.
+pub fn taskmgr_open_failed() -> &'static str {
+    t!("Windows Task Manager could not be started")
+}
+/// The user declined the UAC prompt for "Open Windows Task Manager": nothing was being changed, so the
+/// cancellation wording of the replacement toggle would read wrong.
+pub fn taskmgr_not_opened() -> &'static str {
+    t!("Windows Task Manager was not opened")
+}
+
 // Ending processes
 pub fn end() -> &'static str {
     t!("End")
@@ -488,6 +598,40 @@ pub fn path_hidden(name: &str) -> String {
 
 pub fn explorer_failed(err: &str) -> String {
     fill(t!("Could not open Explorer: {err}"), &[("err", err)])
+}
+
+/// The context menu's question and the file-lockers dialog's title.
+pub fn who_is_using() -> &'static str {
+    t!("Who is using this file?")
+}
+
+pub fn no_process_using() -> &'static str {
+    t!("No process is using it (among the processes this user may see)")
+}
+
+/// Unelevated, the Restart Manager cannot see other users' processes or
+/// elevated ones, so an empty answer is not proof that nobody holds the file.
+/// Appended wherever the empty answer is shown.
+pub fn not_seen_hint() -> &'static str {
+    t!("Restart HyperTask as administrator to also see elevated processes and processes of other users")
+}
+
+/// Shown next to a holder the dialog will not end: a critical system process,
+/// the Idle/System pseudo-processes, or HyperTask itself.
+pub fn not_endable_note() -> &'static str {
+    t!("(not ended)")
+}
+
+/// The walk stopped early (its file limit or its time budget), or the Manager
+/// refused some files: say how many were not checked.
+pub fn file_check_truncated(checked: usize, skipped: usize) -> String {
+    let n = checked.to_string();
+    let m = skipped.to_string();
+    fill(t!("Only the first {n} files were checked; {m} more were not checked"), &[("n", &n), ("m", &m)])
+}
+
+pub fn file_check_failed(err: &str) -> String {
+    fill(t!("Checking who is using it failed: {error}"), &[("error", err)])
 }
 
 // Why a process could not be ended
@@ -753,4 +897,37 @@ pub fn columns_button() -> &'static str {
 }
 pub fn reset_columns() -> &'static str {
     t!("Reset columns")
+}
+
+// The shortcut key (issue 1)
+/// The Start menu shortcut's comment, shown in its tooltip.
+pub fn shortcut_description() -> &'static str {
+    t!("Opens HyperTask from anywhere")
+}
+pub fn shortcut_key() -> &'static str {
+    t!("Shortcut key")
+}
+pub fn shortcut_key_is(key: &str) -> String {
+    fill(t!("Shortcut key: {key}"), &[("key", key)])
+}
+pub fn shortcut_explained() -> &'static str {
+    t!("Press the keys that should open HyperTask: Ctrl and Alt with a letter, a digit or F1 to F12. HyperTask puts itself in the Start menu with them, so they work while it is closed too.")
+}
+pub fn shortcut_press() -> &'static str {
+    t!("Press the keys…")
+}
+pub fn shortcut_needs_ctrl_alt() -> &'static str {
+    t!("Use Ctrl and Alt with a letter, a digit or F1 to F12")
+}
+pub fn shortcut_taken(key: &str) -> String {
+    fill(t!("Another program already uses {key}, so it may not open HyperTask"), &[("key", key)])
+}
+pub fn save() -> &'static str {
+    t!("Save")
+}
+pub fn remove() -> &'static str {
+    t!("Remove")
+}
+pub fn shortcut_failed(why: &str) -> String {
+    fill(t!("Couldn't change the shortcut key: {why}"), &[("why", why)])
 }

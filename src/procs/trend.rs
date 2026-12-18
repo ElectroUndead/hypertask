@@ -88,7 +88,7 @@ impl Trends {
             let low = values.iter().copied().filter(|v| v.is_finite()).fold(f32::MAX, f32::min);
             values.iter_mut().for_each(|v| *v = (*v - low).max(0.0));
         }
-        Some(Arc::new(Series { max: scale(metric, &values), values, span: SPAN }))
+        Some(Arc::new(Series { max: scale(metric, &values), values, span: SPAN, bucket: 1 }))
     }
 }
 
@@ -136,6 +136,7 @@ mod tests {
             pagefile_bytes: 0,
             threads: 1,
             base_priority: 8,
+            leak: None,
         }
     }
 

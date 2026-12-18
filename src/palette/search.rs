@@ -313,6 +313,7 @@ mod tests {
             pagefile_bytes: 0,
             threads: 0,
             base_priority: 8,
+            leak: None,
         }
     }
 

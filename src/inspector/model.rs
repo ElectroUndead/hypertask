@@ -529,6 +529,7 @@ mod tests {
             pagefile_bytes: 2048,
             threads: 2,
             base_priority: 8,
+            leak: None,
         }
     }
 
@@ -569,6 +570,7 @@ mod tests {
             expandable: false,
             expanded: false,
             members: 1,
+            leak: None,
         }
     }
 

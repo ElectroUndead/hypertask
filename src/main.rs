@@ -9,8 +9,11 @@ mod blocking;
 mod chart;
 mod collector;
 mod empty;
+mod elevate;
 mod format;
 mod history;
+mod leaks;
+mod rules;
 mod i18n;
 mod i18n_en;
 mod icons;
@@ -22,6 +25,7 @@ mod palette;
 mod perf;
 mod services;
 mod skeleton;
+mod shortcut;
 mod procs;
 mod rail;
 mod registry;
@@ -39,6 +43,13 @@ fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let args = args::parse(std::env::args().skip(1));
     i18n::init(args.lang.as_deref());
+    // The elevated helper (gelenmedya/hypertask#1): it does its one job — the Task Manager replacement's
+    // registry write, or the real Task Manager's debugged start for an administrator account — and exits
+    // before any pipe is claimed or window opened, so an elevated start never shows a window of its own.
+    // An unelevated start with the flag is refused in `elevate::run`.
+    if let Some(job) = args.job {
+        std::process::exit(elevate::run(job) as i32);
+    }
     let theme = args.theme.as_deref().map(look::rf_settings::ThemePref::from_setting);
     if let Some(pid) = args.after {
         win::single::wait_for_exit(pid);
@@ -49,6 +60,8 @@ fn main() {
         win::single::Claim::Alone => None,
     };
     win::shell::set_restart_args(args.restart_args(std::process::id()));
+    // the remembered per-app rules, likewise: read once here, told to the collector over a channel, never watched
+    rules::init();
 
     // gpui-kit 0.9.0 registers no icons on its own; the full catalogue, as rustyfiles does (the shield is not in the
     // default set). Icons are embedded in the exe and decoded only when drawn.

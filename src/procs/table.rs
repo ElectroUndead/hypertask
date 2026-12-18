@@ -18,12 +18,13 @@ use super::heat;
 use super::model::{Row, RowKey, Sort, SortKey, ViewMode, ViewState, build_rows};
 use super::select::Selection;
 use super::trend::{Metric, Trends};
-use super::view::{Efficiency, EndTask, EndTree, OpenLocation, Properties, SearchOnline};
+use super::view::{Efficiency, EndTask, EndTree, FileLockers, OpenLocation, Properties, RuleEfficiency, SearchOnline};
 use crate::chart::sparkline::{Series, columns};
 use crate::format;
 use crate::icons::IconCache;
 use crate::motion::spring::Spring;
 use crate::look::palette::{MetricColors, Palette, metric_colors};
+use crate::rules::{PriorityRule, Rule, SetRulePriority};
 use crate::snapshot::Snapshot;
 use crate::text;
 
@@ -93,13 +94,16 @@ pub struct ProcTable {
     /// Set from the window's look (`ProcessesView::set_look`).
     pub palette: Palette,
     pub metrics: MetricColors,
+    /// Per-app rules for the context menu's checkmarks, synced from the view.
+    pub rules: Vec<Rule>,
 }
 
 impl ProcTable {
     pub fn new(icons: IconCache) -> Self {
         Self {
             snap: None,
-            // Windows 11's default: apps, background processes and Windows' own, each by its program name
+            // the first time, Windows 11's default: apps, background processes and Windows' own, each by its program
+            // name; the view and sort of the last time (issue 18) are put back by `TaskManager` from `state.json`
             view: ViewState { mode: ViewMode::Types, ..ViewState::default() },
             rows: Vec::new(),
             selection: Selection::default(),
@@ -114,6 +118,7 @@ impl ProcTable {
             visible: 0..0,
             palette: Palette::dark(None),
             metrics: metric_colors(true),
+            rules: Vec::new(),
         }
     }
 
@@ -747,6 +752,17 @@ impl TableDelegate for ProcTable {
                         .flex_none(),
                 )
             })
+            // The collector suspects this process is leaking: the sign says so, its tooltip says what.
+            .when_some(row.leak, |el, kind| {
+                el.child(
+                    div()
+                        .id(format!("leak-{:?}", row.key))
+                        .flex_none()
+                        .text_color(self.metrics.warm)
+                        .child("⚠")
+                        .tooltip(move |window, cx| Tooltip::new(text::leak_tooltip(kind)).build(window, cx)),
+                )
+            })
             .when(row.members > 1, |el| {
                 el.child(
                     div()
@@ -801,26 +817,48 @@ impl TableDelegate for ProcTable {
         // a right click inside a set of rows acts on the whole set; the single-program entries then have no one row
         let many = self.selection.is_multi() && self.selection.contains(&row.key);
         let efficient = if many { self.selected_rows().all(|r| r.efficiency) } else { row.efficiency };
-        menu.menu(
-            if many {
-                text::end_selected()
-            } else if group {
-                text::end_app()
-            } else {
-                text::end_task()
-            },
-            Box::new(EndTask),
-        )
-        .menu(text::end_process_tree(), Box::new(EndTree))
-        .menu_with_check(text::efficiency_mode(), efficient, Box::new(Efficiency))
-        .separator()
-        .menu_with_disabled(
-            text::open_file_location(),
-            Box::new(OpenLocation),
-            many || row.exe.is_none(),
-        )
-        .menu_with_disabled(text::search_online(), Box::new(SearchOnline), many)
-        .menu_with_disabled(text::properties(), Box::new(Properties), many || row.exe.is_none())
+        let mut menu = menu
+            .menu(
+                if many {
+                    text::end_selected()
+                } else if group {
+                    text::end_app()
+                } else {
+                    text::end_task()
+                },
+                Box::new(EndTask),
+            )
+            .menu(text::end_process_tree(), Box::new(EndTree))
+            .menu_with_check(text::efficiency_mode(), efficient, Box::new(Efficiency))
+            .separator()
+            .menu_with_disabled(
+                text::open_file_location(),
+                Box::new(OpenLocation),
+                many || row.exe.is_none(),
+            )
+            .menu_with_disabled(text::search_online(), Box::new(SearchOnline), many)
+            .menu_with_disabled(text::properties(), Box::new(Properties), many || row.exe.is_none())
+            .menu_with_disabled(text::who_is_using(), Box::new(FileLockers), many || row.exe.is_none());
+        // remembered rules are per app: offered only for one row whose program file is known to name it
+        if !many
+            && let Some(name) = row.exe.as_ref().and_then(|e| e.file_name()).map(|f| f.to_string_lossy().to_lowercase())
+        {
+            let rule = crate::rules::rule_for(&self.rules, &name);
+            menu = menu
+                .separator()
+                .menu_with_check(
+                    text::rule_efficiency(),
+                    rule.is_some_and(|r| r.efficiency),
+                    Box::new(RuleEfficiency),
+                )
+                .menu_with_check(text::priority_idle(), rule.is_some_and(|r| r.priority == Some(PriorityRule::Idle)), Box::new(SetRulePriority(PriorityRule::Idle)))
+                .menu_with_check(text::priority_below_normal(), rule.is_some_and(|r| r.priority == Some(PriorityRule::BelowNormal)), Box::new(SetRulePriority(PriorityRule::BelowNormal)))
+                .menu_with_check(text::priority_normal(), rule.is_some_and(|r| r.priority == Some(PriorityRule::Normal)), Box::new(SetRulePriority(PriorityRule::Normal)))
+                .menu_with_check(text::priority_above_normal(), rule.is_some_and(|r| r.priority == Some(PriorityRule::AboveNormal)), Box::new(SetRulePriority(PriorityRule::AboveNormal)))
+                .menu_with_check(text::priority_high(), rule.is_some_and(|r| r.priority == Some(PriorityRule::High)), Box::new(SetRulePriority(PriorityRule::High)))
+                .label(text::rule_removal_note());
+        }
+        menu
     }
 }
 
@@ -861,6 +899,7 @@ mod tests {
             pagefile_bytes: 0,
             threads: 1,
             base_priority: 8,
+            leak: None,
         }
     }
 

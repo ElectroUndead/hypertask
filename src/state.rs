@@ -103,6 +103,19 @@ pub fn path() -> Option<PathBuf> {
     path_from(std::env::var_os("RUSTYFILES_CONFIG_DIR"), std::env::var_os("LOCALAPPDATA"))
 }
 
+/// The folder HyperTask's own small files live in (the per-app rules): `$HYPERTASK_CONFIG_DIR` (a test copy's, so
+/// it touches nothing of the real one), else `%APPDATA%\hypertask`; `None` keeps nothing.
+pub fn config_dir() -> Option<PathBuf> {
+    config_dir_from(std::env::var_os("HYPERTASK_CONFIG_DIR"), std::env::var_os("APPDATA"))
+}
+
+fn config_dir_from(override_dir: Option<std::ffi::OsString>, appdata: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    match override_dir.filter(|d| !d.is_empty()) {
+        Some(d) => Some(PathBuf::from(d)),
+        None => appdata.filter(|d| !d.is_empty()).map(|d| PathBuf::from(d).join("hypertask")),
+    }
+}
+
 /// Read once at the start, on the way to opening the window: a small local file.
 pub fn load() -> State {
     path().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| State::parse(&t)).unwrap_or_default()
@@ -233,6 +246,14 @@ mod tests {
         save(&t, &file).unwrap();
         assert_eq!(State::parse(&std::fs::read_to_string(&file).unwrap()), t);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_rules_folder_is_the_override_else_appdata() {
+        let dir = |o: Option<&str>, a: Option<&str>| config_dir_from(o.map(Into::into), a.map(Into::into));
+        assert_eq!(dir(Some(r"D:\t"), Some(r"C:\A")), Some(PathBuf::from(r"D:\t")));
+        assert_eq!(dir(Some(""), Some(r"C:\A")), Some(PathBuf::from(r"C:\A\hypertask")));
+        assert_eq!(dir(None, None), None);
     }
 
     #[test]

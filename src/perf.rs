@@ -14,7 +14,7 @@ use crate::chart::flow::Drawing;
 use crate::chart::sparkline::{PathCache, Series, Shape, sparkline};
 use crate::empty::{self, Body};
 use crate::format;
-use crate::history::{POINTS, Reading};
+use crate::history::{Histories, RETAINED, Reading};
 use crate::win::hwinfo::Hardware;
 use crate::look::Look;
 use crate::snapshot::Snapshot;
@@ -41,6 +41,29 @@ pub struct PerfState<'a> {
     pub first_data: Body,
     /// Where the skeleton's sheen is, `None` with animations off.
     pub sheen: Option<f32>,
+    /// The opened panel's hour, built once per sample by `Hour::of`.
+    pub hour: Option<&'a Hour>,
+}
+
+/// An opened panel's retained hour (issue 10 of the chart history): the line thinned to the chart's width, each drawn
+/// point standing for `bucket` seconds, and every second kept for the tooltip. Built once per sample for the one open
+/// panel, so a frame of the flowing chart copies nothing.
+pub struct Hour {
+    pub device: Device,
+    pub series: Arc<Series>,
+    pub seconds: Arc<Vec<f32>>,
+}
+
+impl Hour {
+    pub fn of(histories: &Histories, device: Device) -> Option<Hour> {
+        let (values, top) = histories.hour(device)?;
+        let (drawn, bucket) = decimated(&values, PANEL_WIDTH_PX);
+        Some(Hour {
+            device,
+            series: Arc::new(Series { values: drawn, max: top, span: RETAINED, bucket }),
+            seconds: Arc::new(values),
+        })
+    }
 }
 
 struct Panel {
@@ -48,9 +71,11 @@ struct Panel {
     label: String,
     value: String,
     color: Hsla,
-    /// The minute and the chart's top; `None` while the device has no data: the panel says so instead of drawing an
-    /// empty chart.
+    /// The minute and the chart's top, or an opened panel's hour thinned to the chart's width; `None` while the
+    /// device has no data: the panel says so instead of drawing an empty chart.
     chart: Option<Arc<Series>>,
+    /// Every second behind a thinned chart, for the tooltip; `None` when the chart's own values are every second.
+    seconds: Option<Arc<Vec<f32>>>,
     cache: PathCache,
     fmt: fn(f32) -> String,
     /// The device's own name under the label ("AMD Ryzen 5 5600G", "Ethernet"), as Task Manager heads its charts.
@@ -121,6 +146,19 @@ pub(crate) fn hardware_details(device: Device, hw: &Hardware) -> Vec<String> {
                 add(text::capacity(), d.size.map(format::bytes));
                 add(text::disk_type(), d.kind.clone());
                 add(text::system_disk(), Some(if d.system { text::yes() } else { text::no() }.to_string()));
+                if let Some(h) = &d.health {
+                    add(
+                        text::disk_health(),
+                        h.failing
+                            .map(|f| if f { text::disk_failing() } else { text::disk_healthy() }.to_string()),
+                    );
+                    add(text::temperature(), h.temp_c.map(|t| format!("{t} °C")));
+                    add(text::disk_wear_used(), h.wear_used_percent.map(|w| format!("{w}%")));
+                    // a spare of zero on a healthy drive is a controller that does not report one;
+                    // real exhaustion raises the NVMe critical warning the Health row above shows
+                    add(text::disk_spare(), h.spare_percent.filter(|&s| s > 0).map(|s| format!("{s}%")));
+                    add(text::disk_reallocated(), h.reallocated.filter(|&r| r > 0).map(|r| r.to_string()));
+                }
             }
         }
     }
@@ -184,7 +222,12 @@ fn panels(s: &PerfState, look: &Look) -> Vec<Panel> {
                 _ => r.value,
             },
             color: device_color(device, &look.metrics),
-            chart: r.chart,
+            // an opened panel shows the whole retained hour (built once per sample, `Hour`); every other the minute
+            chart: match s.hour {
+                Some(h) if s.expanded == Some(device) && h.device == device => Some(h.series.clone()),
+                _ => r.chart,
+            },
+            seconds: s.hour.filter(|h| s.expanded == Some(device) && h.device == device).map(|h| h.seconds.clone()),
             cache: s.caches.get(&device).cloned().unwrap_or_default(),
             fmt: r.fmt,
             subtitle: s.hardware.and_then(|hw| subtitle(device, hw)),
@@ -201,13 +244,39 @@ fn panels(s: &PerfState, look: &Look) -> Vec<Panel> {
 /// A second of history under the chart; `None` for the seconds before HyperTask started.
 type Point = (usize, Option<f32>);
 
-/// The minute as the chart's data: always `POINTS` long, padded on the left, so the newest second sits at the right
-/// edge from the start, as on the sidebar cards.
-fn padded(values: &[f32]) -> Vec<Point> {
-    let pad = POINTS.saturating_sub(values.len());
-    (0..POINTS)
+/// The chart's seconds under the last `span` points: always `span` long, padded on the left, so the newest
+/// second sits at the right edge from the start, as on the sidebar cards.
+fn padded(values: &[f32], span: usize) -> Vec<Point> {
+    let values = if values.len() > span { &values[values.len() - span..] } else { values };
+    let pad = span.saturating_sub(values.len());
+    (0..span)
         .map(|i| (i, i.checked_sub(pad).and_then(|j| values.get(j).copied())))
         .collect()
+}
+
+/// How wide an opened panel's chart can be, in pixels: the window is at most about this wide. Drawing more
+/// points than that only spends the glide's frames on segments no pixel can show.
+const PANEL_WIDTH_PX: usize = 1400;
+
+/// `values` thinned to at most `width` points for drawing, keeping both ends and each bucket's peak, so a
+/// one-second spike still shows. The tooltip's seconds are not thinned: hover still names every second.
+/// Buckets are counted from the newest point, so a new second joins the newest bucket instead of shifting
+/// every boundary and making the thinned line shimmer as it glides. Returns the drawn points and how many
+/// seconds each one stands for, for [`sparkline`]'s step.
+fn decimated(values: &[f32], width: usize) -> (Vec<f32>, usize) {
+    if values.len() <= width.max(2) {
+        return (values.to_vec(), 1);
+    }
+    let width = width.max(2);
+    let bucket = values.len().div_ceil(width);
+    let mut out: Vec<f32> = values
+        .rchunks(bucket)
+        .map(|b| b.iter().copied().fold(f32::MIN, f32::max))
+        .collect();
+    out.reverse();
+    out[0] = values[0];
+    *out.last_mut().unwrap() = *values.last().unwrap();
+    (out, bucket)
 }
 
 /// The curve is the own monotone sparkline: AreaChart's only smooth curve (natural) swings below 0 and above 100.
@@ -220,20 +289,23 @@ pub(crate) fn whole(s: &str) -> String {
 /// The panel's chart: a faint grid at quarters, as Task Manager draws one, the scale's top written in its corner
 /// (a rate chart's scale changes with the traffic, so it has to say what the top means), the curve, and an
 /// invisible AreaChart on top for the hover tooltip.
+#[allow(clippy::too_many_arguments)] // a chart's whole state, laid out once per frame
 fn chart(
     drawing: Drawing,
     device: Device,
     series: Arc<Series>,
+    seconds: Option<Arc<Vec<f32>>>,
     cache: PathCache,
     fmt: fn(f32) -> String,
     color: Hsla,
     pal: &crate::look::palette::Palette,
 ) -> AnyElement {
-    let top = series.max;
-    let hover = AreaChart::new(padded(&series.values))
+    let (top, span) = (series.max, series.span);
+    // the tooltip names every second, also where the line is drawn thinned
+    let hover = AreaChart::new(padded(seconds.as_deref().map_or(&series.values[..], |v| &v[..]), span))
         .id(("perf-chart", device.id()))
         // the x labels are hidden; they name each point for the tooltip
-        .x(|d: &Point| SharedString::from(text::seconds_ago(POINTS - 1 - d.0)))
+        .x(move |d: &Point| SharedString::from(text::seconds_ago(span - 1 - d.0)))
         .y(|d: &Point| d.1.unwrap_or(0.0))
         .linear()
         .stroke(gpui_kit::transparent_black())
@@ -292,7 +364,7 @@ fn panel(p: Panel, expanded: bool, s: &PerfState, look: &Look, cx: &mut Context<
     let body = match p.chart {
         Some(series) => div()
             .h(px(if expanded { 200. } else { 120. }))
-            .child(chart(drawing, device, series, p.cache, p.fmt, p.color, pal))
+            .child(chart(drawing, device, series, p.seconds, p.cache, p.fmt, p.color, pal))
             .into_any_element(),
         // no minute to draw: still on its way (blocks), or this device has none (and the panel says so)
         None => div()
@@ -386,7 +458,8 @@ pub fn render(
 
 #[cfg(test)]
 mod tests {
-    use super::{POINTS, padded};
+    use super::{PANEL_WIDTH_PX, RETAINED, decimated, padded};
+    use crate::history::POINTS;
 
     #[test]
     fn scale_tops_are_written_whole() {
@@ -398,7 +471,7 @@ mod tests {
 
     #[test]
     fn a_short_history_is_padded_on_the_left() {
-        let p = padded(&[1.0, 2.0]);
+        let p = padded(&[1.0, 2.0], POINTS);
         assert_eq!(p.len(), POINTS);
         assert_eq!(p[0], (0, None));
         assert_eq!(p[POINTS - 2], (POINTS - 2, Some(1.0)));
@@ -408,8 +481,49 @@ mod tests {
     #[test]
     fn a_full_history_is_kept_as_is() {
         let full: Vec<f32> = (0..POINTS).map(|i| i as f32).collect();
-        let p = padded(&full);
+        let p = padded(&full, POINTS);
         assert!(p.iter().all(|(i, v)| *v == Some(*i as f32)));
-        assert!(padded(&[]).iter().all(|(_, v)| v.is_none()));
+        assert!(padded(&[], POINTS).iter().all(|(_, v)| v.is_none()));
+    }
+
+    #[test]
+    fn an_hour_span_pads_to_the_hour_and_a_minute_span_keeps_the_newest() {
+        let p = padded(&[1.0, 2.0], RETAINED);
+        assert_eq!(p.len(), RETAINED);
+        assert_eq!(p[RETAINED - 2], (RETAINED - 2, Some(1.0)));
+        assert_eq!(p[RETAINED - 1], (RETAINED - 1, Some(2.0)));
+        let hour: Vec<f32> = (0..70).map(|i| i as f32).collect();
+        let p = padded(&hour, POINTS);
+        assert_eq!(p.len(), POINTS);
+        assert_eq!(p[0], (0, Some(10.0)));
+    }
+
+    #[test]
+    fn the_hour_is_decimated_to_the_chart_width_keeping_its_peaks() {
+        let mut hour: Vec<f32> = (0..RETAINED).map(|i| (i % 7) as f32).collect();
+        hour[1000] = 99.0;
+        let (d, bucket) = decimated(&hour, PANEL_WIDTH_PX);
+        assert!(d.len() <= PANEL_WIDTH_PX, "{}", d.len());
+        assert_eq!(bucket, RETAINED.div_ceil(PANEL_WIDTH_PX));
+        assert_eq!(*d.first().unwrap(), hour[0]);
+        assert_eq!(*d.last().unwrap(), *hour.last().unwrap());
+        assert!(d.contains(&99.0), "the one-second spike survives thinning");
+        // a minute is already narrower than its chart: drawn whole, one second a point
+        let minute: Vec<f32> = (0..POINTS).map(|i| i as f32).collect();
+        assert_eq!(decimated(&minute, PANEL_WIDTH_PX), (minute.clone(), 1));
+    }
+
+    #[test]
+    fn buckets_are_counted_from_the_newest_point() {
+        // A spike's bucket must not move when a second is appended: counted from the newest end, the
+        // appended point joins the newest bucket and every earlier boundary stays put.
+        let mut series: Vec<f32> = (0..100).map(|i| i as f32).collect();
+        series[50] = 500.0;
+        let (before, _) = decimated(&series, 10);
+        series.push(100.0);
+        let (after, _) = decimated(&series, 10);
+        let bucket_of = |drawn: &[f32]| drawn.iter().position(|v| *v == 500.0).unwrap();
+        assert_eq!(bucket_of(&before), bucket_of(&after), "the spike's bucket moved");
+        assert_eq!(before.len(), after.len());
     }
 }
