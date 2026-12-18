@@ -16,6 +16,15 @@ use windows::core::{BOOL, HSTRING};
 
 /// The FileDescription of an executable's version resource, in its first language; `None` when it has none.
 pub fn file_description(path: &Path) -> Option<String> {
+    version_string(path, "FileDescription")
+}
+
+/// The CompanyName of an executable's version resource: the publisher column of the Startup apps page.
+pub fn company_name(path: &Path) -> Option<String> {
+    version_string(path, "CompanyName")
+}
+
+fn version_string(path: &Path, field: &str) -> Option<String> {
     let name = HSTRING::from(path.as_os_str());
     let size = unsafe { GetFileVersionInfoSizeW(&name, None) };
     if size == 0 {
@@ -50,7 +59,7 @@ pub fn file_description(path: &Path) -> Option<String> {
         .unwrap_or_default();
     langs.extend(["040904b0".into(), "040904e4".into(), "04090000".into()]);
     langs.iter().find_map(|lang| {
-        let bytes = query(&format!(r"\StringFileInfo\{lang}\FileDescription"), 2)?;
+        let bytes = query(&format!(r"\StringFileInfo\{lang}\{field}"), 2)?;
         let units: Vec<u16> = bytes
             .as_chunks::<2>()
             .0

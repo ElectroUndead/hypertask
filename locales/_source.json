@@ -24,12 +24,6 @@
   "en": "Services"
  },
  {
-  "id": "eacd8b07",
-  "key": "The {page} page isn't built yet",
-  "tr": "The {page} page isn't built yet",
-  "en": "The {page} page isn't built yet"
- },
- {
   "id": "3c2510a9",
   "key": "CPU",
   "tr": "CPU",
@@ -1510,5 +1504,137 @@
   "key": "Windows Task Manager was not opened",
   "tr": "Windows Task Manager was not opened",
   "en": "Windows Task Manager was not opened"
+ },
+ {
+  "id": "0bc8ed1f",
+  "key": "Publisher",
+  "tr": "Publisher",
+  "en": "Publisher"
+ },
+ {
+  "id": "c67c8f52",
+  "key": "Command",
+  "tr": "Command",
+  "en": "Command"
+ },
+ {
+  "id": "75afe364",
+  "key": "All",
+  "tr": "All",
+  "en": "All"
+ },
+ {
+  "id": "d27384c1",
+  "key": "Current user",
+  "tr": "Current user",
+  "en": "Current user"
+ },
+ {
+  "id": "751f8114",
+  "key": "All users",
+  "tr": "All users",
+  "en": "All users"
+ },
+ {
+  "id": "610a5347",
+  "key": "Startup folders",
+  "tr": "Startup folders",
+  "en": "Startup folders"
+ },
+ {
+  "id": "cc200e59",
+  "key": "Unknown",
+  "tr": "Unknown",
+  "en": "Unknown"
+ },
+ {
+  "id": "8614a9ee",
+  "key": "Enable",
+  "tr": "Enable",
+  "en": "Enable"
+ },
+ {
+  "id": "fe508d03",
+  "key": "Disable",
+  "tr": "Disable",
+  "en": "Disable"
+ },
+ {
+  "id": "63890d31",
+  "key": "Show in folder",
+  "tr": "Show in folder",
+  "en": "Show in folder"
+ },
+ {
+  "id": "15a50b60",
+  "key": "Startup folder (you)",
+  "tr": "Startup folder (you)",
+  "en": "Startup folder (you)"
+ },
+ {
+  "id": "e64e168c",
+  "key": "Startup folder (all users)",
+  "tr": "Startup folder (all users)",
+  "en": "Startup folder (all users)"
+ },
+ {
+  "id": "128d4d49",
+  "key": "Once, at next sign-in",
+  "tr": "Once, at next sign-in",
+  "en": "Once, at next sign-in"
+ },
+ {
+  "id": "95762a2c",
+  "key": "Registry (all users)",
+  "tr": "Registry (all users)",
+  "en": "Registry (all users)"
+ },
+ {
+  "id": "1f6a9200",
+  "key": "Registry (you)",
+  "tr": "Registry (you)",
+  "en": "Registry (you)"
+ },
+ {
+  "id": "8cd67ba6",
+  "key": "file not found",
+  "tr": "file not found",
+  "en": "file not found"
+ },
+ {
+  "id": "b27f2dcc",
+  "key": "Search startup apps",
+  "tr": "Search startup apps",
+  "en": "Search startup apps"
+ },
+ {
+  "id": "2edd930f",
+  "key": "The startup list is slow to answer",
+  "tr": "The startup list is slow to answer",
+  "en": "The startup list is slow to answer"
+ },
+ {
+  "id": "63c81c00",
+  "key": "Nothing starts with Windows",
+  "tr": "Nothing starts with Windows",
+  "en": "Nothing starts with Windows"
+ },
+ {
+  "id": "78a6df3d",
+  "key": "Could not read the startup apps: {why}",
+  "tr": "Could not read the startup apps: {why}",
+  "en": "Could not read the startup apps: {why}"
+ },
+ {
+  "id": "66425e1d",
+  "key": "No startup apps match “{query}”",
+  "tr": "No startup apps match “{query}”",
+  "en": "No startup apps match “{query}”"
+ },
+ {
+  "id": "eacd8b07",
+  "key": "The {page} page isn't built yet",
+  "tr": "The {page} page isn't built yet",
+  "en": "The {page} page isn't built yet"
  }
 ]

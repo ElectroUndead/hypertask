@@ -82,7 +82,7 @@ impl Command {
         match self {
             Command::Page(_) | Command::TogglePause | Command::ToggleRail | Command::OpenServicesConsole => true,
             Command::ToggleDetails => c.page == Page::Processes,
-            Command::FocusSearch => matches!(c.page, Page::Processes | Page::Services),
+            Command::FocusSearch => matches!(c.page, Page::Processes | Page::Services | Page::Startup),
             Command::RunAsAdmin => !c.elevated,
         }
     }

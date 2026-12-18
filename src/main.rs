@@ -24,6 +24,7 @@ mod motion;
 mod palette;
 mod perf;
 mod services;
+mod startup;
 mod skeleton;
 mod shortcut;
 mod procs;
@@ -72,6 +73,7 @@ fn main() {
             keys::bind_keys(cx);
             procs::view::bind_keys(cx);
             services::bind_keys(cx);
+            startup::bind_keys(cx);
             perf::bind_keys(cx);
             // after the kit's own bindings: inside the palette's field its keys win the tie
             palette::bind_keys(cx);

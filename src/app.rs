@@ -168,6 +168,7 @@ pub struct TaskManager {
     page: Page,
     processes: Entity<ProcessesView>,
     services: Entity<crate::services::ServicesView>,
+    startup: Entity<crate::startup::StartupView>,
     last: Option<Arc<Snapshot>>,
     elevated: bool,
     look: Look,
@@ -287,6 +288,9 @@ impl TaskManager {
         let services = cx.new(|cx| crate::services::ServicesView::new(elevated, window, cx));
         services.update(cx, |s, cx| s.set_look(&look, cx));
         services.update(cx, |s, cx| s.set_shown(page == Page::Services, cx));
+        let startup = cx.new(|cx| crate::startup::StartupView::new(window, cx));
+        startup.update(cx, |s, cx| s.set_look(&look, cx));
+        startup.update(cx, |s, cx| s.set_shown(page == Page::Startup, cx));
 
         // the firmware table and the graphics adapters take a moment to read: never on the UI thread
         // the Start menu shortcut: pointed at this copy when an update moved the add-on, then read for the sidebar
@@ -444,6 +448,7 @@ impl TaskManager {
             page,
             processes,
             services,
+            startup,
             last: None,
             elevated,
             look,
@@ -545,6 +550,7 @@ impl TaskManager {
             look::apply(&next, &self.sources.rf, window, cx);
             self.processes.update(cx, |p, cx| p.set_look(&next, cx));
             self.services.update(cx, |s, cx| s.set_look(&next, cx));
+            self.startup.update(cx, |s, cx| s.set_look(&next, cx));
             cx.notify();
         }
     }
@@ -563,6 +569,7 @@ impl TaskManager {
         }
         self.page = page;
         self.services.update(cx, |s, cx| s.set_shown(page == Page::Services, cx));
+        self.startup.update(cx, |s, cx| s.set_shown(page == Page::Startup, cx));
         self.focus_page(window, cx);
         self.schedule_save(cx);
         cx.notify();
@@ -574,7 +581,7 @@ impl TaskManager {
             Page::Services => self.services.update(cx, |s, cx| s.focus_table(window, cx)),
             // Esc closes the open panel: the page needs the keyboard focus for that
             Page::Performance => window.focus(&self.perf_focus, cx),
-            Page::Startup => {}
+            Page::Startup => self.startup.update(cx, |s, cx| s.focus_table(window, cx)),
         }
     }
 
@@ -583,7 +590,8 @@ impl TaskManager {
         match self.page {
             Page::Processes => self.processes.update(cx, |p, cx| p.focus_search(window, cx)),
             Page::Services => self.services.update(cx, |s, cx| s.focus_search(window, cx)),
-            Page::Performance | Page::Startup => {}
+            Page::Startup => self.startup.update(cx, |s, cx| s.focus_search(window, cx)),
+            Page::Performance => {}
         }
     }
 
@@ -1131,6 +1139,7 @@ impl Render for TaskManager {
         // and the table's rows jump to their places instead of sliding
         self.processes.update(cx, |p, cx| p.set_motion(motion, cx));
         self.services.update(cx, |s, _| s.set_motion(motion));
+        self.startup.update(cx, |s, _| s.set_motion(motion));
         let drawing = Drawing {
             slide: if mode == ChartMode::Off { 0.0 } else { self.flow.slide_at(now) },
             snap: mode == ChartMode::PowerSaving,
@@ -1193,6 +1202,7 @@ impl Render for TaskManager {
                     .into_any_element()
             }
             Page::Services => self.services.clone().cached(StyleRefinement::default().size_full()).into_any_element(),
+            Page::Startup => self.startup.clone().cached(StyleRefinement::default().size_full()).into_any_element(),
             // built only while open: a hidden page does no work
             Page::Performance => perf::render(
                 PerfState {
@@ -1210,7 +1220,6 @@ impl Render for TaskManager {
                 &self.perf_focus.clone(),
                 cx,
             ),
-            other => empty::empty_state(&p, other.icon(), text::not_built_yet(other.label()), None),
         };
         let width = f32::from(window.viewport_size().width);
         let rail_mode = rail::mode(width, self.rail_collapsed);

@@ -19,6 +19,10 @@ anyhow = "1"
 # reads rustyfiles' settings.toml and theme.toml (same major as rustyfiles)
 toml = "0.8"
 log = "0.4"
+# What Windows starts at sign-in (rustyfiles' list code, no Windows API inside). A PATH dependency for now, on the
+# branch `startup-crate` of rustyfiles: it must become `git = "https://github.com/gelenmedya/rustyfiles", rev = "..."`
+# once the crate is on rustyfiles' main, before this branch is pushed.
+rf-startup = { path = "../rustyfiles-wt-startup/crates/rf-startup" }
 env_logger = "0.11"
 
 [build-dependencies]

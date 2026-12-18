@@ -22,6 +22,8 @@ pub fn tab_services() -> &'static str {
     t!("Services")
 }
 
+/// No page is unbuilt now; the text stays because the locale files already carry its id (a test checks they only name known keys).
+#[allow(dead_code)]
 pub fn not_built_yet(page: &str) -> String {
     fill(t!("The {page} page isn't built yet"), &[("page", page)])
 }
@@ -939,4 +941,78 @@ pub fn tabular_digits() -> gpui_kit::FontFeatures {
         None => panic!("tnum is four letters"),
     };
     gpui_kit::FontFeatures::new([(TNUM, 1)])
+}
+
+// Startup apps
+pub fn col_publisher() -> &'static str {
+    t!("Publisher")
+}
+pub fn col_location() -> &'static str {
+    t!("Location")
+}
+pub fn col_command() -> &'static str {
+    t!("Command")
+}
+pub fn startup_all() -> &'static str {
+    t!("All")
+}
+pub fn startup_user() -> &'static str {
+    t!("Current user")
+}
+pub fn startup_machine() -> &'static str {
+    t!("All users")
+}
+pub fn startup_folders() -> &'static str {
+    t!("Startup folders")
+}
+pub fn startup_enabled() -> &'static str {
+    t!("Enabled")
+}
+pub fn startup_disabled() -> &'static str {
+    t!("Disabled")
+}
+pub fn startup_unknown() -> &'static str {
+    t!("Unknown")
+}
+pub fn startup_enable() -> &'static str {
+    t!("Enable")
+}
+pub fn startup_disable() -> &'static str {
+    t!("Disable")
+}
+pub fn startup_reveal() -> &'static str {
+    t!("Show in folder")
+}
+pub fn startup_loc_folder_user() -> &'static str {
+    t!("Startup folder (you)")
+}
+pub fn startup_loc_folder_all() -> &'static str {
+    t!("Startup folder (all users)")
+}
+pub fn startup_loc_runonce() -> &'static str {
+    t!("Once, at next sign-in")
+}
+pub fn startup_loc_machine() -> &'static str {
+    t!("Registry (all users)")
+}
+pub fn startup_loc_user() -> &'static str {
+    t!("Registry (you)")
+}
+pub fn startup_file_missing() -> &'static str {
+    t!("file not found")
+}
+pub fn search_startup() -> &'static str {
+    t!("Search startup apps")
+}
+pub fn startup_slow() -> &'static str {
+    t!("The startup list is slow to answer")
+}
+pub fn no_startup() -> &'static str {
+    t!("Nothing starts with Windows")
+}
+pub fn startup_unreadable(why: &str) -> String {
+    fill(t!("Could not read the startup apps: {why}"), &[("why", why)])
+}
+pub fn no_startup_match(query: &str) -> String {
+    fill(t!("No startup apps match “{query}”"), &[("query", query)])
 }
