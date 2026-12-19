@@ -26,7 +26,7 @@ use crate::motion::spring::{Motion, Spring};
 use crate::motion::springs;
 use crate::palette::search::{Index, ProcAction, Run, ServiceAction};
 use crate::palette::{Palette, PaletteEvent};
-use crate::gpumem::Usage;
+use crate::gpumem::{TileView, Usage};
 use crate::perf::{self, PerfState};
 use crate::procs::columns::ColumnSet;
 use crate::procs::model::{Sort, SortKey, ViewMode};
@@ -201,6 +201,8 @@ pub struct TaskManager {
     /// The graphics memory in use in the latest snapshot, with the totals once the hardware is known: built once per
     /// sample, for the GPU panel and the strip's GPU tile.
     gpu_memory: Option<Usage>,
+    /// What the GPU tile of the Now strip shows; kept between runs.
+    gpu_view: TileView,
     /// Where the charts' flow stands since the last sample, and how often they are drawn while it goes on.
     flow: Flow,
     chart_mode: ChartMode,
@@ -500,6 +502,7 @@ impl TaskManager {
             panel_caches: HashMap::new(),
             memory_caches: Default::default(),
             gpu_memory: None,
+            gpu_view: saved.gpu_tile_view.as_deref().and_then(TileView::from_key).unwrap_or_default(),
             flow: Flow::default(),
             // Settings > Refresh and Animations will choose; until it exists the environment can, to try a mode
             chart_mode: std::env::var("HYPERTASK_CHART_MODE")
@@ -871,6 +874,7 @@ impl TaskManager {
             inspector_open: self.inspector.0,
             inspector_width: Some(self.inspector.1),
             columns: Some(self.columns.keys().into_iter().map(String::from).collect()),
+            gpu_tile_view: Some(self.gpu_view.key().into()),
         }
     }
 
@@ -904,6 +908,19 @@ impl TaskManager {
             Click::Sort(sort) => self.processes.update(cx, |p, cx| p.set_sort(sort, cx)),
             Click::Open => self.open_device(tile.device(self.last.as_deref()), window, cx),
         }
+    }
+
+    /// A click on the GPU tile's lower half: the next view, kept for the next start.
+    pub fn cycle_gpu_view(&mut self, cx: &mut Context<Self>) {
+        self.set_gpu_view(self.gpu_view.next(), cx);
+    }
+
+    pub fn set_gpu_view(&mut self, view: TileView, cx: &mut Context<Self>) {
+        if self.gpu_view != view {
+            self.gpu_view = view;
+            self.schedule_save(cx);
+        }
+        cx.notify();
     }
 
     /// The Performance page with the device's panel open.
@@ -1347,6 +1364,8 @@ impl Render for TaskManager {
                             height: strip_h,
                             hot: std::array::from_fn(|i| self.hot[i].on()),
                             gpu_memory: self.gpu_memory.as_ref(),
+                            gpu_view: self.gpu_view,
+                            gpu_load: self.histories.gpu.last(),
                         },
                         &look,
                         cx,
