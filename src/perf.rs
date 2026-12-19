@@ -168,7 +168,7 @@ fn hardware_lines(device: Device, hw: &Hardware, memory: Option<&Usage>) -> Vec<
         }
         Device::Gpu => {
             for g in &hw.gpus {
-                let shown = memory.and_then(|u| u.adapter.as_deref()).is_some_and(|a| a.starts_with(&format!("{}_", g.luid)));
+                let shown = memory.and_then(|u| u.adapter.as_deref()).is_some_and(|a| crate::gpumem::is_adapter(&g.luid, a));
                 if !shown {
                     add(text::dedicated_gpu_memory(), Some(format::bytes(g.dedicated)));
                     add(text::shared_gpu_memory(), Some(format::bytes(g.shared)));

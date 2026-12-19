@@ -84,9 +84,19 @@ fn primary<'a>(gpus: &'a [Gpu], memory: &'a [GpuMemory]) -> Option<(&'a Gpu, &'a
         Some(b) if b.dedicated >= g.dedicated => Some(b),
         _ => Some(g),
     })?;
-    // the counter's name is the adapter's LUID and a physical node: "luid_0x00000000_0x0000d5f1_phys_0"
-    let prefix = format!("{}_", gpu.luid);
-    memory.iter().find(|m| !gpu.luid.is_empty() && m.adapter.starts_with(&prefix)).map(|m| (gpu, m))
+    memory.iter().find(|m| is_adapter(&gpu.luid, &m.adapter)).map(|m| (gpu, m))
+}
+
+/// Whether a counter's instance name is of the adapter with this LUID. The counter's name is the LUID and a physical
+/// node, "luid_0x00000000_0x0000d5f1_phys_0", but its hex digits are upper case ("0x000136F6") where the ones
+/// formatted from DXGI's LUID are lower case: compared as they are, a card whose LUID has a letter in it (most of
+/// them, after a restart) never matched and its totals were never shown.
+pub fn is_adapter(luid: &str, counter: &str) -> bool {
+    let (luid, counter) = (luid.as_bytes(), counter.as_bytes());
+    !luid.is_empty()
+        && counter.len() > luid.len()
+        && counter[..luid.len()].eq_ignore_ascii_case(luid)
+        && counter[luid.len()] == b'_'
 }
 
 #[cfg(test)]
@@ -163,6 +173,13 @@ mod tests {
         assert!(primary(&gpus, &[mem("luid_0x00000000_0x0000ffff_phys_0", 1, 1)]).is_none());
         assert!(primary(&[gpu("x", "", GIB)], &[mem("luid__phys_0", 1, 1)]).is_none());
         assert!(primary(&[], &memory).is_none());
+        // the counter writes the hex digits in upper case and DXGI's LUID is formatted in lower case
+        let gpus = [gpu("RTX", "luid_0x00000000_0x000136f6", DISCRETE)];
+        let memory = [mem("luid_0x00000000_0x0001633C_phys_0", 2, 3), mem("luid_0x00000000_0x000136F6_phys_0", 7, 1)];
+        assert_eq!(primary(&gpus, &memory).map(|(_, m)| m.dedicated), Some(7));
+        assert!(is_adapter("luid_0x00000000_0x000136f6", "LUID_0x00000000_0x000136F6_phys_0"));
+        assert!(!is_adapter("luid_0x00000000_0x000136f6", "luid_0x00000000_0x000136f6"), "no node: not a counter's name");
+        assert!(!is_adapter("", "_phys_0"));
         // a LUID that is the start of another's is not it
         assert!(primary(&[gpu("x", "luid_0x00000000_0x00012", GIB)], &memory).is_none());
     }
