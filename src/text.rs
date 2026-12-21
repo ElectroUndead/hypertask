@@ -590,6 +590,10 @@ pub fn still_running(n: usize) -> String {
     fill(t!("Still running: {n}."), &[("n", &n.to_string())])
 }
 
+pub fn skip_end_confirm() -> &'static str {
+    t!("Don't ask before ending a task")
+}
+
 /// Appended to a message after a space.
 pub fn ended_too(n: usize) -> String {
     fill(t!("Ended: {n}."), &[("n", &n.to_string())])

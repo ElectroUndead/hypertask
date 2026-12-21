@@ -53,6 +53,8 @@ pub struct State {
     pub inspector_width: Option<f32>,
     /// The Processes table's columns by their saved names, in order (`procs::columns`).
     pub columns: Option<Vec<String>>,
+    /// Skip the confirmation dialog before ending a task (issue 32).
+    pub skip_end_confirm: bool,
 }
 
 impl State {
@@ -80,6 +82,7 @@ impl State {
             inspector_open: field(map, "inspector_open"),
             inspector_width: field(map, "inspector_width"),
             columns: field(map, "columns"),
+            skip_end_confirm: field(map, "skip_end_confirm"),
         }
     }
 
