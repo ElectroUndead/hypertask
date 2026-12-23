@@ -1990,5 +1990,35 @@
   "key": "Restarted Windows Explorer",
   "tr": "Restarted Windows Explorer",
   "en": "Restarted Windows Explorer"
+ },
+ {
+  "id": "74e4f2d0",
+  "key": "Dedicated GPU memory usage",
+  "tr": "Dedicated GPU memory usage",
+  "en": "Dedicated GPU memory usage"
+ },
+ {
+  "id": "691a0372",
+  "key": "Shared GPU memory usage",
+  "tr": "Shared GPU memory usage",
+  "en": "Shared GPU memory usage"
+ },
+ {
+  "id": "6cb74188",
+  "key": "GPU memory",
+  "tr": "GPU memory",
+  "en": "GPU memory"
+ },
+ {
+  "id": "e6ad9453",
+  "key": "Dedicated memory is full: the GPU is using shared (system) memory, which is much slower",
+  "tr": "Dedicated memory is full: the GPU is using shared (system) memory, which is much slower",
+  "en": "Dedicated memory is full: the GPU is using shared (system) memory, which is much slower"
+ },
+ {
+  "id": "a4347587",
+  "key": "{used} + {shared} shared",
+  "tr": "{used} + {shared} shared",
+  "en": "{used} + {shared} shared"
  }
 ]

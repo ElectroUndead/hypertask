@@ -335,4 +335,9 @@ pub const EN: &[(&str, &str)] = &[
     ("The numbers and the rows stand still until you press it again", "The numbers and the rows stand still until you press it again"),
     ("Restarted Windows Explorer", "Restarted Windows Explorer"),
     ("Don't ask before ending a task", "Don't ask before ending a task"),
+    ("Dedicated GPU memory usage", "Dedicated GPU memory usage"),
+    ("Shared GPU memory usage", "Shared GPU memory usage"),
+    ("GPU memory", "GPU memory"),
+    ("Dedicated memory is full: the GPU is using shared (system) memory, which is much slower", "Dedicated memory is full: the GPU is using shared (system) memory, which is much slower"),
+    ("{used} + {shared} shared", "{used} + {shared} shared"),
 ];
