@@ -356,6 +356,9 @@ pub fn end_process_tree() -> &'static str {
 pub fn end_task() -> &'static str {
     t!("End task")
 }
+pub fn restart() -> &'static str {
+    t!("Restart")
+}
 pub fn end_app() -> &'static str {
     t!("End all of the app's processes")
 }
@@ -604,6 +607,10 @@ pub fn path_hidden(name: &str) -> String {
 
 pub fn explorer_failed(err: &str) -> String {
     fill(t!("Could not open Explorer: {err}"), &[("err", err)])
+}
+
+pub fn restarted_explorer() -> &'static str {
+    t!("Restarted Windows Explorer")
 }
 
 /// The context menu's question and the file-lockers dialog's title.

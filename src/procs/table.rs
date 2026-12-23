@@ -18,7 +18,10 @@ use super::heat;
 use super::model::{Row, RowKey, Sort, SortKey, ViewMode, ViewState, build_rows};
 use super::select::Selection;
 use super::trend::{Metric, Trends};
-use super::view::{Efficiency, EndTask, EndTree, FileLockers, OpenLocation, Properties, RuleEfficiency, SearchOnline};
+use super::view::{
+    Efficiency, EndTask, EndTree, FileLockers, OpenLocation, Properties, RestartExplorer, RuleEfficiency, SearchOnline,
+};
+use crate::win::process::is_explorer_exe;
 use crate::chart::sparkline::{Series, columns};
 use crate::format;
 use crate::icons::IconCache;
@@ -839,7 +842,12 @@ impl TableDelegate for ProcTable {
         // a right click inside a set of rows acts on the whole set; the single-program entries then have no one row
         let many = self.selection.is_multi() && self.selection.contains(&row.key);
         let efficient = if many { self.selected_rows().all(|r| r.efficiency) } else { row.efficiency };
-        let mut menu = menu
+        let mut menu = if !many && is_explorer_exe(row.exe.as_deref().map(std::path::PathBuf::as_path)) {
+            menu.menu(text::restart(), Box::new(RestartExplorer))
+        } else {
+            menu
+        };
+        menu = menu
             .menu(
                 if many {
                     text::end_selected()

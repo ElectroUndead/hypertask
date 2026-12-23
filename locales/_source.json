@@ -1984,5 +1984,11 @@
   "key": "The numbers and the rows stand still until you press it again",
   "tr": "The numbers and the rows stand still until you press it again",
   "en": "The numbers and the rows stand still until you press it again"
+ },
+ {
+  "id": "1e60864b",
+  "key": "Restarted Windows Explorer",
+  "tr": "Restarted Windows Explorer",
+  "en": "Restarted Windows Explorer"
  }
 ]

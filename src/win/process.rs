@@ -10,8 +10,8 @@ use windows::Win32::Foundation::{
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{GetTokenInformation, LookupAccountSidW, SID_NAME_USE, TOKEN_QUERY, TOKEN_USER, TokenUser};
 use windows::Win32::System::Threading::{
-    GetCurrentProcessId, GetProcessTimes, IsProcessCritical, OpenProcess, OpenProcessToken,
-    GetProcessInformation, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, PROCESS_ACCESS_RIGHTS,
+    CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, GetCurrentProcessId, GetProcessTimes, IsProcessCritical, OpenProcess,
+    OpenProcessToken, GetProcessInformation, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, PROCESS_ACCESS_RIGHTS,
     ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS, PROCESS_CREATION_FLAGS,
     PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_INFORMATION,
     PROCESS_QUERY_LIMITED_INFORMATION,
@@ -279,6 +279,32 @@ pub fn terminate_all(targets: &[ProcKey]) -> KillReport {
         }
     }
     report
+}
+
+/// Whether `path` points to Windows Explorer (`explorer.exe`), matching its file name case-insensitively.
+pub fn is_explorer_exe(path: Option<&std::path::Path>) -> bool {
+    path.and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("explorer.exe"))
+}
+
+/// Ends the given Explorer process(es) and starts a fresh `explorer.exe` from `%SystemRoot%`.
+/// Runs on a blocking thread (`blocking::run`), never on the window's thread.
+pub fn restart_explorer(targets: &[ProcKey]) -> Result<(), String> {
+    use std::os::windows::process::CommandExt as _;
+
+    let report = terminate_all(targets);
+    if let Some((_, why)) = report.failed.first() {
+        return Err(why.to_string());
+    }
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    let exe = std::path::PathBuf::from(root).join("explorer.exe");
+    // detach from HyperTask's process group so Explorer outlives it independently
+    std::process::Command::new(&exe)
+        .creation_flags((DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP).0)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// What the inspector shows about a process and the snapshot does not carry: Windows only hands these out one
@@ -672,5 +698,16 @@ mod tests {
         let _ = child.wait();
         let line = d.unwrap().command_line.unwrap();
         assert!(line.contains("ping -n 30"), "{line}");
+    }
+
+    #[test]
+    fn is_explorer_exe_matches_only_explorer_case_insensitively() {
+        use std::path::Path;
+        assert!(is_explorer_exe(Some(Path::new(r"C:\Windows\explorer.exe"))));
+        assert!(is_explorer_exe(Some(Path::new(r"C:\WINDOWS\EXPLORER.EXE"))));
+        assert!(is_explorer_exe(Some(Path::new("explorer.exe"))));
+        assert!(!is_explorer_exe(Some(Path::new(r"C:\Windows\notepad.exe"))));
+        assert!(!is_explorer_exe(Some(Path::new(r"C:\Windows\explorer.exe.bak"))));
+        assert!(!is_explorer_exe(None));
     }
 }

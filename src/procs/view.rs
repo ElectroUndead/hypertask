@@ -40,15 +40,15 @@ use crate::look::palette::Palette;
 use crate::snapshot::{ProcKey, Snapshot};
 use crate::text;
 use crate::win::process::{
-    KillError, KillReport, Priority, set_efficiency_all, set_priority_all, terminate_all,
+    KillError, KillReport, Priority, is_explorer_exe, set_efficiency_all, set_priority_all, terminate_all,
 };
 
 crate::actions!(
     hypertask,
     [
-        EndTask, EndTree, OpenLocation, Efficiency, SearchOnline, Properties, SelectAll, ExtendUp, ExtendDown,
-        PriorityIdle, PriorityBelowNormal, PriorityNormal, PriorityAboveNormal, PriorityHigh, OpenInspector, CopyName,
-        CopyDetails, RuleEfficiency, FileLockers,
+        EndTask, EndTree, RestartExplorer, OpenLocation, Efficiency, SearchOnline, Properties, SelectAll, ExtendUp,
+        ExtendDown, PriorityIdle, PriorityBelowNormal, PriorityNormal, PriorityAboveNormal, PriorityHigh,
+        OpenInspector, CopyName, CopyDetails, RuleEfficiency, FileLockers,
     ]
 );
 
@@ -601,6 +601,29 @@ impl ProcessesView {
         self.confirm_end(true, window, cx);
     }
 
+    fn restart_explorer(&mut self, _: &RestartExplorer, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((snap, keys, name)) = self.picked(cx) else {
+            return;
+        };
+        let targets = batch_targets(&snap, &keys, false);
+        if targets.is_empty() {
+            window.push_notification(Notification::info(text::already_ended(&name)), cx);
+            return;
+        }
+        let job = crate::blocking::run("hypertask-restart-explorer", move || {
+            crate::win::process::restart_explorer(&targets)
+        });
+        cx.spawn_in(window, async move |_, cx| {
+            let Some(result) = job.await else { return };
+            let note = match result {
+                Ok(()) => Notification::success(text::restarted_explorer()),
+                Err(e) => Notification::error(text::explorer_failed(&e)),
+            };
+            let _ = cx.update(|window, cx| window.push_notification(note, cx));
+        })
+        .detach();
+    }
+
     pub(crate) fn confirm_end(&mut self, tree: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some((snap, keys, name)) = self.picked(cx) else {
             return;
@@ -1140,6 +1163,8 @@ impl Render for ProcessesView {
         let columns = d.columns.clone();
         let efficient = has_selection && d.selected_rows().all(|r| r.efficiency);
         let has_exe = d.selected_row().is_some_and(|r| r.exe.is_some());
+        let is_explorer_selected =
+            !multi && d.selected_row().is_some_and(|r| is_explorer_exe(r.exe.as_deref().map(PathBuf::as_path)));
         // the priority the selected rows share, to mark it in the menu
         let mut priorities = d.selected_rows().map(|r| r.priority);
         let first = priorities.next().flatten();
@@ -1185,6 +1210,7 @@ impl Render for ProcessesView {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::end_task))
             .on_action(cx.listener(Self::end_tree))
+            .on_action(cx.listener(Self::restart_explorer))
             .on_action(cx.listener(Self::open_location))
             .on_action(cx.listener(Self::efficiency))
             .on_action(cx.listener(Self::rule_efficiency))
@@ -1388,7 +1414,14 @@ impl Render for ProcessesView {
                                 this.confirm_end(true, window, cx)
                             })),
                     )
-                    .child(
+                    .child(if is_explorer_selected {
+                        Button::new("restart-explorer")
+                            .label(text::restart())
+                            .small()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.restart_explorer(&RestartExplorer, window, cx)
+                            }))
+                    } else {
                         Button::new("end-task")
                             .label(text::end())
                             .small()
@@ -1396,8 +1429,8 @@ impl Render for ProcessesView {
                             .disabled(!has_selection)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.confirm_end(false, window, cx)
-                            })),
-                    ),
+                            }))
+                    }),
             )
             .child(
                 div()
