@@ -57,6 +57,9 @@ pub struct State {
     pub skip_end_confirm: bool,
     /// What the GPU tile of the Now strip shows (`gpumem::TileView::key`); `None`: the first view.
     pub gpu_tile_view: Option<String>,
+    /// Each Performance card's chart size (`perf::ChartSize::key`) by its device (`Device::key`); a card not named
+    /// has the usual (medium) size.
+    pub chart_sizes: Option<std::collections::BTreeMap<String, String>>,
 }
 
 impl State {
@@ -86,6 +89,7 @@ impl State {
             columns: field(map, "columns"),
             skip_end_confirm: field(map, "skip_end_confirm"),
             gpu_tile_view: field(map, "gpu_tile_view"),
+            chart_sizes: field(map, "chart_sizes"),
         }
     }
 
@@ -182,6 +186,7 @@ mod tests {
             inspector_width: Some(412.5),
             columns: Some(vec!["name".into(), "cpu".into(), "threads".into()]),
             gpu_tile_view: Some("text".into()),
+            chart_sizes: Some([("cpu".to_string(), "large".to_string())].into_iter().collect()),
         };
         assert_eq!(State::parse(&s.to_json()), s);
     }
@@ -321,5 +326,29 @@ mod tests {
         assert_eq!((view(&odd), odd.page.as_deref()), (TileView::Memory, Some("services")));
         let bad = State::parse(r#"{"gpu_tile_view": 7, "page": "services"}"#);
         assert_eq!((bad.gpu_tile_view, bad.page.as_deref()), (None, Some("services")));
+    }
+
+    #[test]
+    fn chart_sizes_are_kept_per_card_and_an_old_or_odd_file_gives_medium() {
+        use crate::perf::ChartSize;
+        // as the window reads them: a card never chosen, or a name it does not know, is medium
+        let size = |s: &State, card: &str| {
+            s.chart_sizes.as_ref().and_then(|m| m.get(card)).and_then(|k| ChartSize::from_key(k)).unwrap_or_default()
+        };
+        let mut sizes = std::collections::BTreeMap::new();
+        sizes.insert("cpu".to_string(), ChartSize::Large.key().to_string());
+        sizes.insert("disk1".to_string(), ChartSize::Small.key().to_string());
+        let kept = State::parse(&State { chart_sizes: Some(sizes), ..State::default() }.to_json());
+        assert_eq!(size(&kept, "cpu"), ChartSize::Large);
+        assert_eq!(size(&kept, "disk1"), ChartSize::Small);
+        assert_eq!(size(&kept, "gpu"), ChartSize::Medium, "a card not named is medium");
+        // a file written before the field existed
+        let old = State::parse(r#"{"page": "performance", "rail_collapsed": true}"#);
+        assert_eq!((old.chart_sizes.clone(), size(&old, "cpu"), old.page.as_deref()), (None, ChartSize::Medium, Some("performance")));
+        // a size from some other version, and a value of the wrong type: medium, the rest kept
+        let odd = State::parse(r#"{"chart_sizes": {"cpu": "huge", "memory": "small"}, "page": "services"}"#);
+        assert_eq!((size(&odd, "cpu"), size(&odd, "memory"), odd.page.as_deref()), (ChartSize::Medium, ChartSize::Small, Some("services")));
+        let bad = State::parse(r#"{"chart_sizes": ["cpu"], "page": "services"}"#);
+        assert_eq!((bad.chart_sizes, bad.page.as_deref()), (None, Some("services")));
     }
 }

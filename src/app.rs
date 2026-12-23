@@ -27,7 +27,7 @@ use crate::motion::springs;
 use crate::palette::search::{Index, ProcAction, Run, ServiceAction};
 use crate::palette::{Palette, PaletteEvent};
 use crate::gpumem::{TileView, Usage};
-use crate::perf::{self, PerfState};
+use crate::perf::{self, ChartSize, PerfState};
 use crate::procs::columns::ColumnSet;
 use crate::procs::model::{Sort, SortKey, ViewMode};
 use crate::procs::strip::{self, Click, Hot, StripMode, StripState, Tile};
@@ -139,6 +139,17 @@ impl Device {
             Device::Disk(n) => 100 + n as usize,
         }
     }
+
+    /// The name the saved state uses for the device (its chart's size): a disk by Windows' number for it.
+    pub fn key(self) -> String {
+        match self {
+            Device::Cpu => "cpu".into(),
+            Device::Memory => "memory".into(),
+            Device::Network => "network".into(),
+            Device::Gpu => "gpu".into(),
+            Device::Disk(n) => format!("disk{n}"),
+        }
+    }
 }
 
 /// The devices in Task Manager's order: processor, memory, each disk, network, graphics. The disks are those the
@@ -203,6 +214,9 @@ pub struct TaskManager {
     gpu_memory: Option<Usage>,
     /// What the GPU tile of the Now strip shows; kept between runs.
     gpu_view: TileView,
+    /// Each Performance card's chart size by its device's key, as chosen by a right click; kept between runs. A card
+    /// not in it is medium.
+    chart_sizes: HashMap<String, ChartSize>,
     /// Where the charts' flow stands since the last sample, and how often they are drawn while it goes on.
     flow: Flow,
     chart_mode: ChartMode,
@@ -507,6 +521,12 @@ impl TaskManager {
             memory_caches: Default::default(),
             gpu_memory: None,
             gpu_view: saved.gpu_tile_view.as_deref().and_then(TileView::from_key).unwrap_or_default(),
+            chart_sizes: saved
+                .chart_sizes
+                .iter()
+                .flatten()
+                .filter_map(|(card, size)| Some((card.clone(), ChartSize::from_key(size)?)))
+                .collect(),
             flow: Flow::default(),
             // Settings > Refresh and Animations will choose; until it exists the environment can, to try a mode
             chart_mode: std::env::var("HYPERTASK_CHART_MODE")
@@ -889,6 +909,15 @@ impl TaskManager {
             columns: Some(self.columns.keys().into_iter().map(String::from).collect()),
             skip_end_confirm: self.skip_end_confirm,
             gpu_tile_view: Some(self.gpu_view.key().into()),
+            // only the cards whose size was chosen: a new card, or one never touched, stays medium
+            chart_sizes: Some(
+                self.chart_sizes
+                    .iter()
+                    .filter(|(_, s)| **s != ChartSize::Medium)
+                    .map(|(card, s)| (card.clone(), s.key().to_string()))
+                    .collect(),
+            )
+            .filter(|m: &std::collections::BTreeMap<String, String>| !m.is_empty()),
         }
     }
 
@@ -932,6 +961,15 @@ impl TaskManager {
     pub fn set_gpu_view(&mut self, view: TileView, cx: &mut Context<Self>) {
         if self.gpu_view != view {
             self.gpu_view = view;
+            self.schedule_save(cx);
+        }
+        cx.notify();
+    }
+
+    /// A card's chart size, chosen from its right-click menu; kept for the next start.
+    pub fn set_chart_size(&mut self, device: Device, size: ChartSize, cx: &mut Context<Self>) {
+        if self.chart_sizes.get(&device.key()).copied().unwrap_or_default() != size {
+            self.chart_sizes.insert(device.key(), size);
             self.schedule_save(cx);
         }
         cx.notify();
@@ -1422,6 +1460,7 @@ impl Render for TaskManager {
                     snap: self.last.as_deref(),
                     expanded: self.expanded,
                     hour: self.hour.as_ref(),
+                    sizes: &self.chart_sizes,
                     first_data,
                     sheen: crate::skeleton::phase_now(motion),
                 },

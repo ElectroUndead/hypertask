@@ -346,4 +346,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Click switches the view; right click lists them", "Click switches the view; right click lists them"),
     ("GPU {load}", "GPU {load}"),
     ("{shared} shared · {load}", "{shared} shared · {load}"),
+    ("Chart size", "Chart size"),
+    ("Small", "Small"),
+    ("Medium", "Medium"),
+    ("Large", "Large"),
 ];
