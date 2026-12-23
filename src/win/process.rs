@@ -288,23 +288,98 @@ pub fn is_explorer_exe(path: Option<&std::path::Path>) -> bool {
         .is_some_and(|n| n.eq_ignore_ascii_case("explorer.exe"))
 }
 
-/// Ends the given Explorer process(es) and starts a fresh `explorer.exe` from `%SystemRoot%`.
+/// Ends the given Explorer process(es) and starts a fresh `explorer.exe` from the Windows folder.
 /// Runs on a blocking thread (`blocking::run`), never on the window's thread.
+///
+/// WHY THE TOKEN. HyperTask often runs as administrator. An `explorer.exe` started from an elevated process
+/// becomes an elevated shell when no other Explorer runs, and every program started from the taskbar or the
+/// desktop would then run as administrator too. So the first Explorer's own token is copied before it ends and
+/// the new one is started with it (`CreateProcessWithTokenW`, which an administrator may call): the shell comes
+/// back exactly as it was. Unelevated, HyperTask's own token is the user's anyway and a plain start is used.
+/// The Windows folder comes from Windows (`GetWindowsDirectoryW`), not from the environment, which the user
+/// can change and an elevated process must not trust.
 pub fn restart_explorer(targets: &[ProcKey]) -> Result<(), String> {
     use std::os::windows::process::CommandExt as _;
 
+    let token = if super::shell::is_elevated() { targets.iter().find_map(|k| shell_token(k.pid)) } else { None };
     let report = terminate_all(targets);
     if let Some((_, why)) = report.failed.first() {
+        if let Some(t) = token {
+            unsafe {
+                let _ = CloseHandle(t);
+            }
+        }
         return Err(why.to_string());
     }
-    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-    let exe = std::path::PathBuf::from(root).join("explorer.exe");
+    let exe = windows_dir().join("explorer.exe");
+    if let Some(t) = token {
+        let started = start_with_token(t, &exe);
+        unsafe {
+            let _ = CloseHandle(t);
+        }
+        return started;
+    }
+    if super::shell::is_elevated() {
+        // (no token could be copied: an elevated start would make an elevated shell, so none is made; Windows starts
+        // the shell again by itself when it ends)
+        return Ok(());
+    }
     // detach from HyperTask's process group so Explorer outlives it independently
     std::process::Command::new(&exe)
         .creation_flags((DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP).0)
         .spawn()
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+/// The Windows folder, from Windows.
+fn windows_dir() -> std::path::PathBuf {
+    use windows::Win32::System::SystemInformation::GetWindowsDirectoryW;
+    let mut buf = [0u16; 260];
+    // SAFETY: `buf` is valid for `buf.len()` UTF-16 code units.
+    let len = unsafe { GetWindowsDirectoryW(Some(&mut buf)) } as usize;
+    if len > 0 && len < buf.len() {
+        return std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len]));
+    }
+    std::path::PathBuf::from(r"C:\Windows")
+}
+
+/// A primary copy of process `pid`'s token (the running Explorer's: the user's own, unelevated).
+fn shell_token(pid: u32) -> Option<HANDLE> {
+    use windows::Win32::Security::{
+        DuplicateTokenEx, SecurityImpersonation, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY as TQ, TokenPrimary,
+    };
+    use windows::Win32::System::Threading::{OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut token = HANDLE::default();
+        let opened = OpenProcessToken(process, TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TQ, &mut token);
+        let _ = CloseHandle(process);
+        opened.ok()?;
+        let mut primary = HANDLE::default();
+        let dup = DuplicateTokenEx(token, windows::Win32::Security::TOKEN_ACCESS_MASK(0x02000000), None, SecurityImpersonation, TokenPrimary, &mut primary);
+        let _ = CloseHandle(token);
+        dup.ok()?;
+        Some(primary)
+    }
+}
+
+/// Starts `exe` with `token` (a copy of the shell's own).
+fn start_with_token(token: HANDLE, exe: &std::path::Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows::Win32::System::Threading::{
+        CREATE_UNICODE_ENVIRONMENT, CreateProcessWithTokenW, LOGON_WITH_PROFILE, PROCESS_INFORMATION, STARTUPINFOW,
+    };
+    let app: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
+    let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, ..Default::default() };
+    let mut pi = PROCESS_INFORMATION::default();
+    unsafe {
+        CreateProcessWithTokenW(token, LOGON_WITH_PROFILE, PCWSTR(app.as_ptr()), None, CREATE_UNICODE_ENVIRONMENT, None, None, &si, &mut pi)
+            .map_err(|e| e.to_string())?;
+        let _ = CloseHandle(pi.hThread);
+        let _ = CloseHandle(pi.hProcess);
+    }
+    Ok(())
 }
 
 /// What the inspector shows about a process and the snapshot does not carry: Windows only hands these out one

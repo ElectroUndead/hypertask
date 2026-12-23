@@ -269,10 +269,12 @@ unsafe impl Send for Nvml {}
 impl Nvml {
     fn open() -> Option<Nvml> {
         // System32 only: the driver puts the library there; a copy beside the program or in the current folder is
-        // never loaded. Older drivers kept it in NVSMI.
+        // never loaded. Older drivers kept it in NVSMI under Program Files, asked of Windows (not read from the
+        // environment, which the user can change: HyperTask may run as administrator and must not load a library
+        // from a folder the user chose).
         let lib = unsafe { LoadLibraryExW(&HSTRING::from("nvml.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
-            .or_else(|_| {
-                let dir = std::env::var("ProgramW6432").or_else(|_| std::env::var("ProgramFiles")).unwrap_or_default();
+            .or_else(|e| {
+                let dir = program_files().ok_or(e)?;
                 let path = format!(r"{dir}\NVIDIA Corporation\NVSMI\nvml.dll");
                 unsafe { LoadLibraryExW(&HSTRING::from(path), None, LOAD_WITH_ALTERED_SEARCH_PATH) }
             })
@@ -349,6 +351,18 @@ impl Drop for Nvml {
     }
 }
 
+/// The Program Files folder, from Windows.
+fn program_files() -> Option<String> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, KNOWN_FOLDER_FLAG, SHGetKnownFolderPath};
+    unsafe {
+        let p = SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KNOWN_FOLDER_FLAG(0), None).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -416,3 +430,4 @@ mod tests {
         }
     }
 }
+
