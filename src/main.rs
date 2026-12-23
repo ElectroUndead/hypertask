@@ -56,6 +56,12 @@ fn main() {
     if let Some(job) = args.job {
         std::process::exit(elevate::run(job) as i32);
     }
+    // Being removed by rustyfiles (its add-on list names this argument): the Task Manager replacement is
+    // turned off first, or `taskmgr.exe` would go on starting a HyperTask that is no longer there and Windows
+    // would say it cannot find taskmgr.exe (a Discord report, 2026-12-23).
+    if args.uninstall {
+        std::process::exit(elevate::uninstall(args.lang.as_deref(), args.theme.as_deref()) as i32);
+    }
     let theme = args.theme.as_deref().map(look::rf_settings::ThemePref::from_setting);
     if let Some(pid) = args.after {
         win::single::wait_for_exit(pid);

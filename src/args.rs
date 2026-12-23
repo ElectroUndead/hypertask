@@ -14,6 +14,8 @@ pub struct Args {
     /// `--replace-task-manager` / `--restore-task-manager` / `--open-task-manager`: this start is the
     /// elevated helper that does its one job and exits (gelenmedya/hypertask#1).
     pub job: Option<Job>,
+    /// `--uninstall`: rustyfiles is removing HyperTask. Undo what it put outside its folder, then exit.
+    pub uninstall: bool,
 }
 
 impl Args {
@@ -48,6 +50,10 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Args {
         }
         if name == RESTORE_ARG {
             out.job = Some(Job::Toggle(Toggle::Restore));
+            continue;
+        }
+        if name == crate::elevate::UNINSTALL_ARG {
+            out.uninstall = true;
             continue;
         }
         if name == OPEN_TASKMGR_ARG {
@@ -100,6 +106,9 @@ mod tests {
     #[test]
     fn the_task_manager_toggle_flags_are_read() {
         assert_eq!(p(&["--replace-task-manager"]).job, Some(crate::elevate::Job::Toggle(crate::elevate::Toggle::Replace)));
+        // (rustyfiles runs this when it removes the add-on; it is no helper job)
+        assert!(p(&["--uninstall"]).uninstall && p(&["--uninstall"]).job.is_none());
+        assert!(!p(&["--lang", "en"]).uninstall);
         assert_eq!(p(&["--restore-task-manager", "--lang", "ru-RU"]).job, Some(crate::elevate::Job::Toggle(crate::elevate::Toggle::Restore)));
         assert_eq!(p(&["--open-task-manager"]).job, Some(crate::elevate::Job::OpenTaskManager));
         assert_eq!(p(&["--open-task-manager", "--lang", "ru-RU"]).lang.as_deref(), Some("ru-RU"));

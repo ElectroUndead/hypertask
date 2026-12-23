@@ -22,6 +22,7 @@
 pub(crate) const REPLACE_ARG: &str = "--replace-task-manager";
 pub(crate) const RESTORE_ARG: &str = "--restore-task-manager";
 pub(crate) const OPEN_TASKMGR_ARG: &str = "--open-task-manager";
+pub(crate) const UNINSTALL_ARG: &str = "--uninstall";
 
 /// The exit codes the helper reports back through its process handle.
 pub(crate) const EXIT_OK: u32 = 0;
@@ -84,6 +85,25 @@ impl Outcome {
             _ => Outcome::Refused,
         }
     }
+}
+
+/// What `--uninstall` does: turns the Task Manager replacement off when it is HyperTask's (another program's
+/// value is left alone, and with none there is nothing to do). Writing under HKLM needs administrator rights,
+/// so an unelevated start asks through the UAC prompt, as the switch in the window does. Always exits 0:
+/// a declined prompt must not stop the removal, and the replacement is shown again the next time HyperTask
+/// runs.
+pub fn uninstall(lang: Option<&str>, theme: Option<&str>) -> u32 {
+    if !matches!(crate::win::replace::replacement(), crate::win::replace::Replacement::Ours { .. }) {
+        return EXIT_OK;
+    }
+    if crate::win::shell::is_elevated() {
+        if let Err(e) = crate::win::replace::restore() {
+            log::warn!("uninstall: {e}");
+        }
+    } else if run_toggle(Toggle::Restore, lang, theme) != Outcome::Done {
+        log::warn!("uninstall: the Task Manager replacement was not turned off");
+    }
+    EXIT_OK
 }
 
 /// Starts the elevated helper for `toggle`, waits for it on a background thread, and reports how it ended.
