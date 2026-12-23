@@ -1992,6 +1992,12 @@
   "en": "Restarted Windows Explorer"
  },
  {
+  "id": "1483cf56",
+  "key": "Don't ask before ending a task",
+  "tr": "Don't ask before ending a task",
+  "en": "Don't ask before ending a task"
+ },
+ {
   "id": "74e4f2d0",
   "key": "Dedicated GPU memory usage",
   "tr": "Dedicated GPU memory usage",

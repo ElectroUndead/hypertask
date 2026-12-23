@@ -185,6 +185,7 @@ mod tests {
             inspector_open: true,
             inspector_width: Some(412.5),
             columns: Some(vec!["name".into(), "cpu".into(), "threads".into()]),
+            skip_end_confirm: true,
             gpu_tile_view: Some("text".into()),
             chart_sizes: Some([("cpu".to_string(), "large".to_string())].into_iter().collect()),
         };
