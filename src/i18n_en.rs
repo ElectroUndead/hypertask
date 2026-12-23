@@ -340,4 +340,10 @@ pub const EN: &[(&str, &str)] = &[
     ("GPU memory", "GPU memory"),
     ("Dedicated memory is full: the GPU is using shared (system) memory, which is much slower", "Dedicated memory is full: the GPU is using shared (system) memory, which is much slower"),
     ("{used} + {shared} shared", "{used} + {shared} shared"),
+    ("GPU memory: graph", "GPU memory: graph"),
+    ("GPU load: graph", "GPU load: graph"),
+    ("Text", "Text"),
+    ("Click switches the view; right click lists them", "Click switches the view; right click lists them"),
+    ("GPU {load}", "GPU {load}"),
+    ("{shared} shared · {load}", "{shared} shared · {load}"),
 ];

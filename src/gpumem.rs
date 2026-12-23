@@ -84,9 +84,82 @@ fn primary<'a>(gpus: &'a [Gpu], memory: &'a [GpuMemory]) -> Option<(&'a Gpu, &'a
         Some(b) if b.dedicated >= g.dedicated => Some(b),
         _ => Some(g),
     })?;
-    // the counter's name is the adapter's LUID and a physical node: "luid_0x00000000_0x0000d5f1_phys_0"
-    let prefix = format!("{}_", gpu.luid);
-    memory.iter().find(|m| !gpu.luid.is_empty() && m.adapter.starts_with(&prefix)).map(|m| (gpu, m))
+    memory.iter().find(|m| is_adapter(&gpu.luid, &m.adapter)).map(|m| (gpu, m))
+}
+
+/// Whether a counter's instance name is of the adapter with this LUID. The counter's name is the LUID and a physical
+/// node, "luid_0x00000000_0x0000d5f1_phys_0", but its hex digits are upper case ("0x000136F6") where the ones
+/// formatted from DXGI's LUID are lower case: compared as they are, a card whose LUID has a letter in it (most of
+/// them, after a restart) never matched and its totals were never shown.
+pub fn is_adapter(luid: &str, counter: &str) -> bool {
+    let (luid, counter) = (luid.as_bytes(), counter.as_bytes());
+    !luid.is_empty()
+        && counter.len() > luid.len()
+        && counter[..luid.len()].eq_ignore_ascii_case(luid)
+        && counter[luid.len()] == b'_'
+}
+
+/// What the GPU tile's lower half shows; a click on it moves to the next one, and the last one is kept between runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TileView {
+    /// A bar of the graphics memory in use: the card's own, with the shared memory after it.
+    #[default]
+    Memory,
+    /// A bar of how busy the GPU is.
+    Load,
+    /// The same figures as text only.
+    Text,
+}
+
+impl TileView {
+    pub const ALL: [TileView; 3] = [TileView::Memory, TileView::Load, TileView::Text];
+
+    /// The name in the saved state.
+    pub fn key(self) -> &'static str {
+        match self {
+            TileView::Memory => "memory",
+            TileView::Load => "load",
+            TileView::Text => "text",
+        }
+    }
+
+    /// `None` for a name this version doesn't know (a newer version's, or a damaged file): the default view then.
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.key() == key.trim().to_ascii_lowercase())
+    }
+
+    /// The view a click moves to: round and round.
+    pub fn next(self) -> Self {
+        match self {
+            TileView::Memory => TileView::Load,
+            TileView::Load => TileView::Text,
+            TileView::Text => TileView::Memory,
+        }
+    }
+}
+
+/// A bar in two parts, as shares of its width (0 to 1).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Bar {
+    /// The first part, from the left: the card's own memory in use, or the GPU's load.
+    pub main: f32,
+    /// The second part, right after the first: the shared memory in use.
+    pub extra: f32,
+}
+
+/// The memory bar: the card's own memory in use, then the shared memory in use after it, on the scale of the card's
+/// total. Shared memory is a different pool, so it is drawn after the first part, not inside it; when both together
+/// are more than the total the scale grows to hold them, so the bar never runs over. An unknown or zero total
+/// draws nothing, and no division by it is made.
+pub fn memory_bar(dedicated: u64, dedicated_total: Option<u64>, shared: u64) -> Bar {
+    let Some(total) = dedicated_total.filter(|t| *t > 0) else { return Bar::default() };
+    let scale = u128::from(total).max(u128::from(dedicated) + u128::from(shared)) as f64;
+    Bar { main: (dedicated as f64 / scale) as f32, extra: (shared as f64 / scale) as f32 }
+}
+
+/// The load bar: a percent as a share of the width. No figure draws an empty bar.
+pub fn load_bar(percent: Option<f32>) -> Bar {
+    Bar { main: percent.filter(|p| p.is_finite()).map_or(0.0, |p| (p / 100.0).clamp(0.0, 1.0)), extra: 0.0 }
 }
 
 #[cfg(test)]
@@ -163,7 +236,68 @@ mod tests {
         assert!(primary(&gpus, &[mem("luid_0x00000000_0x0000ffff_phys_0", 1, 1)]).is_none());
         assert!(primary(&[gpu("x", "", GIB)], &[mem("luid__phys_0", 1, 1)]).is_none());
         assert!(primary(&[], &memory).is_none());
+        // the counter writes the hex digits in upper case and DXGI's LUID is formatted in lower case
+        let gpus = [gpu("RTX", "luid_0x00000000_0x000136f6", DISCRETE)];
+        let memory = [mem("luid_0x00000000_0x0001633C_phys_0", 2, 3), mem("luid_0x00000000_0x000136F6_phys_0", 7, 1)];
+        assert_eq!(primary(&gpus, &memory).map(|(_, m)| m.dedicated), Some(7));
+        assert!(is_adapter("luid_0x00000000_0x000136f6", "LUID_0x00000000_0x000136F6_phys_0"));
+        assert!(!is_adapter("luid_0x00000000_0x000136f6", "luid_0x00000000_0x000136f6"), "no node: not a counter's name");
+        assert!(!is_adapter("", "_phys_0"));
         // a LUID that is the start of another's is not it
         assert!(primary(&[gpu("x", "luid_0x00000000_0x00012", GIB)], &memory).is_none());
+    }
+
+    #[test]
+    fn a_click_goes_through_the_three_views_and_back() {
+        let mut v = TileView::default();
+        assert_eq!(v, TileView::Memory, "the first start shows the memory bar");
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            seen.push(v);
+            v = v.next();
+        }
+        assert_eq!(seen, [TileView::Memory, TileView::Load, TileView::Text, TileView::Memory]);
+    }
+
+    #[test]
+    fn a_view_is_kept_by_its_name_and_an_unknown_name_is_none() {
+        for v in TileView::ALL {
+            assert_eq!(TileView::from_key(v.key()), Some(v));
+        }
+        assert_eq!(TileView::from_key(" Load "), Some(TileView::Load));
+        assert_eq!(TileView::from_key("sparkline"), None);
+        assert_eq!(TileView::from_key(""), None);
+    }
+
+    #[test]
+    fn the_memory_bar_puts_the_shared_part_after_the_card_s_own() {
+        let b = memory_bar(8 * GIB, Some(16 * GIB), 4 * GIB);
+        assert_eq!((b.main, b.extra), (0.5, 0.25));
+        let b = memory_bar(0, Some(16 * GIB), 0);
+        assert_eq!((b.main, b.extra), (0.0, 0.0));
+    }
+
+    #[test]
+    fn the_memory_bar_never_runs_over_and_never_divides_by_zero() {
+        // the card is full and 4 GiB more are shared: the scale holds both, so the parts add up to one
+        let b = memory_bar(16 * GIB, Some(16 * GIB), 4 * GIB);
+        assert_eq!((b.main, b.extra), (0.8, 0.2));
+        // a counter that overshoots the total
+        let b = memory_bar(20 * GIB, Some(16 * GIB), 0);
+        assert_eq!((b.main, b.extra), (1.0, 0.0));
+        assert_eq!(memory_bar(5 * GIB, Some(0), 2 * GIB), Bar::default());
+        assert_eq!(memory_bar(5 * GIB, None, 2 * GIB), Bar::default());
+        // sums that would overflow stay on the bar
+        let b = memory_bar(u64::MAX, Some(1), u64::MAX);
+        assert_eq!((b.main, b.extra), (0.5, 0.5));
+    }
+
+    #[test]
+    fn the_load_bar_is_the_percent_kept_between_empty_and_full() {
+        assert_eq!(load_bar(Some(37.0)).main, 0.37);
+        assert_eq!(load_bar(Some(250.0)).main, 1.0);
+        assert_eq!(load_bar(Some(-3.0)).main, 0.0);
+        assert_eq!(load_bar(Some(f32::NAN)).main, 0.0);
+        assert_eq!(load_bar(None), Bar::default());
     }
 }

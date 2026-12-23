@@ -722,6 +722,26 @@ pub fn tile_gpu_memory(used: &str) -> String {
 pub fn tile_gpu_memory_shared(used: &str, shared: &str) -> String {
     fill(t!("{used} + {shared} shared"), &[("used", used), ("shared", shared)])
 }
+pub fn gpu_view_memory() -> &'static str {
+    t!("GPU memory: graph")
+}
+pub fn gpu_view_load() -> &'static str {
+    t!("GPU load: graph")
+}
+pub fn gpu_view_text() -> &'static str {
+    t!("Text")
+}
+pub fn gpu_view_tip() -> &'static str {
+    t!("Click switches the view; right click lists them")
+}
+/// The GPU tile's load view: "GPU 37 %".
+pub fn tile_gpu_load(load: &str) -> String {
+    fill(t!("GPU {load}"), &[("load", load)])
+}
+/// The GPU tile's text view, second line: "0.7 GB shared · 37 %".
+pub fn tile_gpu_text_second(shared: &str, load: &str) -> String {
+    fill(t!("{shared} shared · {load}"), &[("shared", shared), ("load", load)])
+}
 pub fn tile_sort_tip(name: &str) -> String {
     fill(t!("Sort the table by {name}"), &[("name", name)])
 }
