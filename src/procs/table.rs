@@ -957,6 +957,7 @@ mod tests {
             mem_cached: None,
             uptime_secs: 0,
             collect_ms: 0,
+            power: Default::default(),
         })
     }
 

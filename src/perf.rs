@@ -52,6 +52,8 @@ pub struct PerfState<'a> {
     pub hour: Option<&'a Hour>,
     /// Each card's chart size by its device's key (`Device::key`); a card not in it is medium.
     pub sizes: &'a HashMap<String, ChartSize>,
+    /// The Power panel's figures and charts.
+    pub power: &'a crate::power::view::PowerPanel,
 }
 
 /// How big a card's chart is, chosen per card by a right click on it and kept in the state file. Medium is the size
@@ -192,6 +194,7 @@ pub(crate) fn subtitle(device: Device, hw: &Hardware) -> Option<String> {
         Device::Disk(n) => hw.disks.iter().find(|d| d.number == n).and_then(|d| d.model.clone()),
         Device::Network => hw.network.as_ref().map(|n| n.name.clone()),
         Device::Gpu => (!hw.gpus.is_empty()).then(|| hw.gpus.iter().map(|g| g.name.as_str()).collect::<Vec<_>>().join(", ")),
+        Device::Power => None,
     }
 }
 
@@ -252,6 +255,7 @@ fn hardware_lines(device: Device, hw: &Hardware, memory: Option<&Usage>) -> Vec<
                 add(text::ipv6_address(), n.ipv6.map(|a| a.to_string()));
             }
         }
+        Device::Power => {}
         Device::Disk(n) => {
             if let Some(d) = hw.disks.iter().find(|d| d.number == n) {
                 add(text::capacity(), d.size.map(format::bytes));
@@ -311,7 +315,7 @@ pub(crate) fn details(device: Device, snap: &Snapshot) -> Vec<String> {
             text::detail(text::net_received(), &opt(d.net_rx_bps.map(|b| format::bits(b * 8)))),
             text::detail(text::net_sent(), &opt(d.net_tx_bps.map(|b| format::bits(b * 8)))),
         ],
-        Device::Gpu => Vec::new(),
+        Device::Gpu | Device::Power => Vec::new(),
     }
 }
 
@@ -355,11 +359,11 @@ fn panels(s: &PerfState, look: &Look) -> Vec<Panel> {
 }
 
 /// A second of history under the chart; `None` for the seconds before HyperTask started.
-type Point = (usize, Option<f32>);
+pub(crate) type Point = (usize, Option<f32>);
 
 /// The chart's seconds under the last `span` points: always `span` long, padded on the left, so the newest
 /// second sits at the right edge from the start, as on the sidebar cards.
-fn padded(values: &[f32], span: usize) -> Vec<Point> {
+pub(crate) fn padded(values: &[f32], span: usize) -> Vec<Point> {
     let values = if values.len() > span { &values[values.len() - span..] } else { values };
     let pad = span.saturating_sub(values.len());
     (0..span)
@@ -691,6 +695,17 @@ pub fn render(
                 .into_any_element()
         })
         .collect::<Vec<_>>();
+    // the whole machine's power, after the devices
+    let mut items = items;
+    // always the whole row: its legend and figures need the width
+    items.push({
+        let open = expanded == Some(Device::Power);
+        div()
+            .p_1()
+            .w_full()
+            .child(crate::power::view::card(s.power, open, s.drawing.clone(), &s.first_data, s.sheen, look, cx))
+            .into_any_element()
+    });
     div()
         .id("performance")
         .key_context(CONTEXT)
