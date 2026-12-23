@@ -161,6 +161,7 @@ pub struct ProcessesView {
     rules: Vec<crate::rules::Rule>,
     /// Set when the rules file could not be read as rules at start; no rule is then saved over it.
     rules_broken: Option<String>,
+    skip_end_confirm: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -267,6 +268,7 @@ impl ProcessesView {
             elevated,
             look: None,
             seg: Segment::default(),
+            skip_end_confirm: false,
             frozen_all: false,
             announced,
             frame_armed: false,
@@ -624,6 +626,10 @@ impl ProcessesView {
         .detach();
     }
 
+    pub fn set_skip_end_confirm(&mut self, skip: bool) {
+        self.skip_end_confirm = skip;
+    }
+
     pub(crate) fn confirm_end(&mut self, tree: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some((snap, keys, name)) = self.picked(cx) else {
             return;
@@ -632,6 +638,11 @@ impl ProcessesView {
         if targets.is_empty() {
             let note = if keys.len() == 1 { text::already_ended(&name) } else { text::already_ended_all().into() };
             window.push_notification(Notification::info(note), cx);
+            return;
+        }
+        let batch = keys.len() > 1;
+        if self.skip_end_confirm {
+            self.end(targets, batch, window, cx);
             return;
         }
 
@@ -643,7 +654,6 @@ impl ProcessesView {
             (many, true) => text::confirm_end_selected_trees(many.len(), targets.len()),
         }
         .into();
-        let batch = keys.len() > 1;
         let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let this = this.clone();

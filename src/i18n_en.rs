@@ -334,4 +334,5 @@ pub const EN: &[(&str, &str)] = &[
     ("Freeze all", "Freeze all"),
     ("The numbers and the rows stand still until you press it again", "The numbers and the rows stand still until you press it again"),
     ("Restarted Windows Explorer", "Restarted Windows Explorer"),
+    ("Don't ask before ending a task", "Don't ask before ending a task"),
 ];

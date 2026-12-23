@@ -239,6 +239,7 @@ pub struct TaskManager {
     frozen: bool,
     /// The rail shows icons only, by the user's choice.
     rail_collapsed: bool,
+    skip_end_confirm: bool,
     /// One focus target per rail entry, in `Page::ALL` order.
     rail_focus: Vec<FocusHandle>,
     /// Holding Ctrl pauses the pages.
@@ -307,7 +308,10 @@ impl TaskManager {
         let inspector = (saved.inspector_open, saved.inspector_width.unwrap_or(crate::inspector::DEFAULT_WIDTH));
         let columns = saved.columns.as_ref().map_or_else(ColumnSet::default, |k| ColumnSet::from_keys(k.iter().map(String::as_str)));
         let processes = cx.new(|cx| ProcessesView::new(elevated, view, columns.clone(), inspector, window, cx));
-        processes.update(cx, |p, cx| p.set_look(&look, cx));
+        processes.update(cx, |p, cx| {
+            p.set_skip_end_confirm(saved.skip_end_confirm);
+            p.set_look(&look, cx);
+        });
         let services = cx.new(|cx| crate::services::ServicesView::new(elevated, window, cx));
         services.update(cx, |s, cx| s.set_look(&look, cx));
         services.update(cx, |s, cx| s.set_shown(page == Page::Services, cx));
@@ -520,6 +524,7 @@ impl TaskManager {
             paused: false,
             frozen: false,
             rail_collapsed: saved.rail_collapsed,
+            skip_end_confirm: saved.skip_end_confirm,
             rail_focus: Page::ALL.iter().map(|_| cx.focus_handle().tab_stop(true)).collect(),
             hold: HoldPause::default(),
             window_state: Some(window_state(window)),
@@ -850,6 +855,14 @@ impl TaskManager {
         cx.notify();
     }
 
+    pub fn toggle_skip_end_confirm(&mut self, cx: &mut Context<Self>) {
+        self.skip_end_confirm = !self.skip_end_confirm;
+        let skip = self.skip_end_confirm;
+        self.processes.update(cx, |p, _| p.set_skip_end_confirm(skip));
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
     /// What is kept for the next start.
     fn current_state(&self) -> State {
         State {
@@ -861,6 +874,7 @@ impl TaskManager {
             inspector_open: self.inspector.0,
             inspector_width: Some(self.inspector.1),
             columns: Some(self.columns.keys().into_iter().map(String::from).collect()),
+            skip_end_confirm: self.skip_end_confirm,
         }
     }
 
@@ -1199,6 +1213,7 @@ impl TaskManager {
 
         let this = cx.entity().downgrade();
         let replacement = self.replacement.clone();
+        let skip_end_confirm = self.skip_end_confirm;
         let task_manager = Button::new("task-manager-menu")
             .icon(Icon::new(IconName::Info).path("icons/app-window.svg"))
             .ghost()
@@ -1246,7 +1261,15 @@ impl TaskManager {
                     Some(item) => menu.item(item),
                     None => menu,
                 };
-                menu.item(open_real)
+                let skip_item = PopupMenuItem::new(text::skip_end_confirm())
+                    .checked(skip_end_confirm)
+                    .on_click({
+                        let this = this.clone();
+                        move |_, _, cx| {
+                            let _ = this.update(cx, |t, cx| t.toggle_skip_end_confirm(cx));
+                        }
+                    });
+                menu.item(open_real).separator().item(skip_item)
             });
         let shortcut_tip: SharedString = match shortcut {
             Some(key) => text::shortcut_key_is(&key).into(),
