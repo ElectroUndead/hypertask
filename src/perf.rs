@@ -32,6 +32,7 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 pub struct PerfState<'a> {
+    pub window_width: f32,
     /// Each device's minute, built once per sample: the charts flow at up to 60 frames a second.
     pub readings: &'a HashMap<Device, Reading>,
     pub drawing: Drawing,
@@ -669,6 +670,15 @@ fn panel(p: Panel, expanded: bool, size: ChartSize, s: &PerfState, look: &Look, 
         .into_any_element()
 }
 
+// Leave room for the sidebar and the gaps. A wide window can fit more cards under the open one (#49).
+fn closed_basis(size: ChartSize, width: f32, focused: bool) -> f32 {
+    if !focused || size == ChartSize::Large {
+        return size.basis();
+    }
+    let columns = ((width - 200.) / 360.).floor().clamp(2., 4.);
+    size.basis().min(1. / columns)
+}
+
 pub fn render(
     s: PerfState,
     look: &Look,
@@ -676,7 +686,9 @@ pub fn render(
     cx: &mut Context<TaskManager>,
 ) -> AnyElement {
     let expanded = s.expanded;
-    let panels = panels(&s, look);
+    let mut panels = panels(&s, look);
+    // Keep the selected device in view when the number of columns changes (#49).
+    panels.sort_by_key(|p| Some(p.device) != expanded);
     // Each card starts from its size's share of the row (two medium cards a row, as always) and grows into what its
     // row leaves: the GPU card, last and alone in its row, takes the whole of it, as it always did, and a row of
     // mixed sizes never ends in a hole. An open panel takes the whole row.
@@ -685,7 +697,7 @@ pub fn render(
         .map(|p| {
             let open = expanded == Some(p.device);
             let size = s.sizes.get(&p.device.key()).copied().unwrap_or_default();
-            let basis = if open { 1.0 } else { size.basis() };
+            let basis = if open { 1.0 } else { closed_basis(size, s.window_width, expanded.is_some()) };
             div()
                 .p_1()
                 .flex_basis(relative(basis))
@@ -698,7 +710,8 @@ pub fn render(
     // the whole machine's power, after the devices
     let mut items = items;
     // always the whole row: its legend and figures need the width
-    items.push({
+    let power_index = if expanded == Some(Device::Power) { 0 } else { items.len() };
+    items.insert(power_index, {
         let open = expanded == Some(Device::Power);
         div()
             .p_1()
@@ -707,7 +720,7 @@ pub fn render(
             .into_any_element()
     });
     div()
-        .id("performance")
+        .id(("performance", expanded.map_or(0, |d| d.id() + 1)))
         .key_context(CONTEXT)
         .track_focus(focus)
         .on_action(cx.listener(|this, _: &Collapse, _, cx| this.collapse_panel(cx)))
@@ -731,6 +744,15 @@ mod tests {
         assert_eq!(c.series.values, vec![1.0e9, 2.0e9, 1.5e9]);
         assert_eq!((c.series.span, c.series.bucket), (RETAINED, 1));
         assert_eq!(c.seconds.len(), 3);
+    }
+
+    #[test]
+    fn focusing_uses_spare_width_without_overriding_large_cards() {
+        use super::{ChartSize::*, closed_basis};
+        assert_eq!(closed_basis(Medium, 960., true), 0.5);
+        assert_eq!(closed_basis(Medium, 1920., true), 0.25);
+        assert_eq!(closed_basis(Medium, 1920., false), 0.5);
+        assert_eq!(closed_basis(Large, 1920., true), 1.);
     }
 
     #[test]
