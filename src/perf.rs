@@ -747,15 +747,6 @@ mod tests {
     }
 
     #[test]
-    fn focusing_uses_spare_width_without_overriding_large_cards() {
-        use super::{ChartSize::*, closed_basis};
-        assert_eq!(closed_basis(Medium, 960., true), 0.5);
-        assert_eq!(closed_basis(Medium, 1920., true), 0.25);
-        assert_eq!(closed_basis(Medium, 1920., false), 0.5);
-        assert_eq!(closed_basis(Large, 1920., true), 1.);
-    }
-
-    #[test]
     fn chart_sizes_read_back_and_medium_is_the_old_size() {
         use super::ChartSize;
         for s in ChartSize::ALL {
@@ -838,5 +829,14 @@ mod tests {
         let bucket_of = |drawn: &[f32]| drawn.iter().position(|v| *v == 500.0).unwrap();
         assert_eq!(bucket_of(&before), bucket_of(&after), "the spike's bucket moved");
         assert_eq!(before.len(), after.len());
+    }
+
+    #[test]
+    fn focusing_uses_spare_width_without_overriding_large_cards() {
+        use super::{ChartSize::*, closed_basis};
+        assert_eq!(closed_basis(Medium, 960., true), 0.5);
+        assert_eq!(closed_basis(Medium, 1920., true), 0.25);
+        assert_eq!(closed_basis(Medium, 1920., false), 0.5);
+        assert_eq!(closed_basis(Large, 1920., true), 1.);
     }
 }
